@@ -48,6 +48,20 @@ ctest --preset debug -R 'FormatTest|TidyTest' --output-on-failure
 | `HECTOR_CLANG_TIDY_EXE` | 自动查找 | clang-tidy 路径 |
 | `HECTOR_LAYERING_SELFTEST` | OFF | 仅供分层检查的自测使用，平时不要打开 |
 
+## 性能基准
+
+`hector_bench` 比较标量（`kernel:0`）、编译器自动向量化（`kernel:1`）与手写 NEON（`kernel:2`）三种写法。`BM_DistanceKernel` 测量一次距离计算的耗时，`BM_FlatSearch` 测量 FlatIndex 按 L2 距离检索前 10 个结果的耗时。
+
+正式测量前先提交被测代码，接通电源并关闭其他重负载程序。在 Hector 仓库根目录执行以下命令，使用五次重复运行的中位数比较耗时。debug 预设带 ASan/UBSan，数字无效。
+
+```bash
+cmake --preset release && cmake --build --preset release --target hector_bench
+mkdir -p bench/results
+build/release/hector_bench --benchmark_repetitions=5 \
+  --benchmark_report_aggregates_only=true \
+  --benchmark_out=bench/results/c1-simd-distance.json --benchmark_out_format=json
+```
+
 ## 运行 hectord
 
 `hectord` 是 Hector 的 gRPC 服务端（协议见 `proto/hector/v1/hector.proto`）。在仓库根目录执行，它会在前台运行，按 Ctrl+C（SIGINT）或发送 SIGTERM 后正常退出，退出码为 0：

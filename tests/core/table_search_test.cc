@@ -163,8 +163,10 @@ TEST_F(TableSearchTest, SingleDenseRouteScoresAndKind) {
   // 分数就是索引返回的平方距离本身，没有经过融合。
   const std::vector<float> p1 = {1.0F, 0.0F};
   const std::vector<float> p0 = {0.0F, 0.0F};
-  EXPECT_EQ(result->rows[0].score, L2SquaredScalar(query.data(), p1.data(), 2));
-  EXPECT_EQ(result->rows[1].score, L2SquaredScalar(query.data(), p0.data(), 2));
+  EXPECT_NEAR(result->rows[0].score,
+              L2SquaredScalar(query.data(), p1.data(), 2), 1e-6);
+  EXPECT_NEAR(result->rows[1].score,
+              L2SquaredScalar(query.data(), p0.data(), 2), 1e-6);
   // 单路检索时索引收到的 top_k 等于请求的 top_k。
   EXPECT_THAT(counting_.dense(0).search_top_ks(), ElementsAre(2));
   EXPECT_EQ(counting_.sparse(0).search_calls(), 0);

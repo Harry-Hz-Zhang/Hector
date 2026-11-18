@@ -2,6 +2,7 @@
 # fake_accessors.h 以仓库根为基准包含（"tests/index/fake_accessors.h"）。
 
 target_sources(hector_tests PRIVATE
+  distance_kernel_test.cc
   flat_index_test.cc
   flat_sparse_index_test.cc
   index_factory_test.cc

@@ -73,8 +73,10 @@ absl::StatusOr<uint32_t> ReadU32OrDataLoss(ByteReader& in) {
 }  // namespace
 
 FlatIndex::FlatIndex(uint32_t dim, MetricType metric,
-                     const DenseVectorAccessor* accessor)
-    : dim_(dim), distance_(GetDistanceFn(metric)), accessor_(accessor) {}
+                     const DenseVectorAccessor* accessor, DistanceKernel kernel)
+    : dim_(dim),
+      distance_(GetDistanceFn(metric, kernel)),
+      accessor_(accessor) {}
 
 absl::Status FlatIndex::CheckQuery(std::span<const float> query,
                                    uint32_t top_k) const {

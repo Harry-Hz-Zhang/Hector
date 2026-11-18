@@ -13,6 +13,14 @@ float NegativeInnerProductScalar(const float* a, const float* b, size_t dim) {
   return -InnerProductScalar(a, b, dim);
 }
 
+float NegativeInnerProductAutoVec(const float* a, const float* b, size_t dim) {
+  return -InnerProductAutoVec(a, b, dim);
+}
+
+float NegativeInnerProductNeon(const float* a, const float* b, size_t dim) {
+  return -InnerProductNeon(a, b, dim);
+}
+
 }  // namespace
 
 float L2SquaredScalar(const float* a, const float* b, size_t dim) {
@@ -32,15 +40,35 @@ float InnerProductScalar(const float* a, const float* b, size_t dim) {
   return sum;
 }
 
-DistanceFn GetDistanceFn(MetricType m) {
+DistanceFn GetDistanceFn(MetricType m, DistanceKernel kernel) {
+  DistanceFn l2 = nullptr;
+  DistanceFn negative_ip = nullptr;
+  switch (kernel) {
+    case DistanceKernel::kScalar:
+      l2 = &L2SquaredScalar;
+      negative_ip = &NegativeInnerProductScalar;
+      break;
+    case DistanceKernel::kAutoVec:
+      l2 = &L2SquaredAutoVec;
+      negative_ip = &NegativeInnerProductAutoVec;
+      break;
+    case DistanceKernel::kNeon:
+      l2 = &L2SquaredNeon;
+      negative_ip = &NegativeInnerProductNeon;
+      break;
+  }
   switch (m) {
     case MetricType::kL2:
-      return &L2SquaredScalar;
+      return l2;
     case MetricType::kInnerProduct:
     case MetricType::kCosine:
-      return &NegativeInnerProductScalar;
+      return negative_ip;
   }
   return nullptr;
+}
+
+DistanceFn GetDistanceFn(MetricType m) {
+  return GetDistanceFn(m, DistanceKernel::kNeon);
 }
 
 absl::Status NormalizeInPlace(std::span<float> v) {

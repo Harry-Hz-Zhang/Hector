@@ -2,10 +2,15 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <random>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -26,6 +31,9 @@ namespace hector {
 namespace {
 
 using ::hector::testing::FakeDenseAccessor;
+
+constexpr std::array kKernels = {
+    DistanceKernel::kScalar, DistanceKernel::kAutoVec, DistanceKernel::kNeon};
 
 struct ExpectedHit {
   RowId row_id;
@@ -77,6 +85,119 @@ TEST(FlatIndexTest, InnerProductOrdersByNegativeDot) {
   const std::vector<float> query = {1, 0};
   ExpectHits(index.Search(query, 2, SearchParams{}, RowFilter::AllowAll(2)),
              {{1, -2.0F}, {0, -0.5F}});
+}
+
+std::vector<std::vector<float>> RandomVectors(size_t count, uint32_t dim,
+                                              uint32_t seed) {
+  std::mt19937 rng(seed);
+  std::uniform_real_distribution<float> dist(-1, 1);
+  std::vector<std::vector<float>> rows(count, std::vector<float>(dim));
+  for (auto& row : rows) {
+    for (float& value : row) {
+      value = dist(rng);
+    }
+  }
+  return rows;
+}
+
+double ReferenceDistance(MetricType metric, std::span<const float> query,
+                         std::span<const float> row) {
+  double sum = 0;
+  for (size_t i = 0; i < query.size(); ++i) {
+    const double x = query[i];
+    const double y = row[i];
+    const double diff = x - y;
+    sum += metric == MetricType::kL2 ? diff * diff : -x * y;
+  }
+  return sum;
+}
+
+TEST(FlatIndexTest, KernelsReturnSameTopK) {
+  constexpr uint32_t kDim = 128;
+  constexpr uint32_t kTopK = 10;
+  FakeDenseAccessor accessor(kDim, RandomVectors(1000, kDim, 42));
+  const auto queries = RandomVectors(10, kDim, 7);
+  for (const auto metric : {MetricType::kL2, MetricType::kInnerProduct}) {
+    SCOPED_TRACE(static_cast<int>(metric));
+    FlatIndex indexes[] = {{kDim, metric, &accessor, kKernels[0]},
+                           {kDim, metric, &accessor, kKernels[1]},
+                           {kDim, metric, &accessor, kKernels[2]}};
+    for (auto& index : indexes) {
+      AddAll(index, accessor.size());
+    }
+
+    for (size_t q = 0; q < queries.size(); ++q) {
+      SCOPED_TRACE(q);
+      const auto& query = queries[q];
+      std::vector<std::pair<double, RowId>> reference;
+      reference.reserve(accessor.size());
+      for (RowId id = 0; id < accessor.size(); ++id) {
+        reference.emplace_back(
+            ReferenceDistance(metric, query, accessor.Get(id)), id);
+      }
+      std::sort(reference.begin(), reference.end());
+
+      double max_error = 0;
+      for (size_t i = 0; i <= kTopK; ++i) {
+        const auto [distance, id] = reference[i];
+        const auto row = accessor.Get(id);
+        for (const auto kernel : kKernels) {
+          const auto fn = GetDistanceFn(metric, kernel);
+          max_error =
+              std::max(max_error,
+                       std::abs(fn(query.data(), row.data(), kDim) - distance));
+        }
+      }
+      std::vector<RowId> expected;
+      for (size_t i = 0; i < kTopK; ++i) {
+        ASSERT_GT(reference[i + 1].first - reference[i].first, 2 * max_error)
+            << "测试数据出现近似并列，排名 " << i + 1;
+        expected.push_back(reference[i].second);
+      }
+
+      std::array<std::vector<RowId>, kKernels.size()> ids;
+      for (size_t k = 0; k < kKernels.size(); ++k) {
+        SCOPED_TRACE(k);
+        const auto hits = indexes[k].Search(
+            query, kTopK, SearchParams{}, RowFilter::AllowAll(accessor.size()));
+        ASSERT_TRUE(hits.ok()) << hits.status();
+        ids[k] = RowIds(hits);
+        ASSERT_EQ(ids[k], expected);
+        const auto fn = GetDistanceFn(metric, kKernels[k]);
+        for (const auto& hit : *hits) {
+          const auto row = accessor.Get(hit.row_id);
+          EXPECT_EQ(
+              std::bit_cast<uint32_t>(hit.distance),
+              std::bit_cast<uint32_t>(fn(query.data(), row.data(), kDim)));
+        }
+      }
+      EXPECT_EQ(ids[0], ids[1]);
+      EXPECT_EQ(ids[0], ids[2]);
+    }
+  }
+}
+
+TEST(FlatIndexTest, DefaultKernelMatchesNeon) {
+  constexpr uint32_t kDim = 5;
+  const std::array<float, kDim> query{};
+  FakeDenseAccessor accessor(
+      kDim, {{4096, 1, 1, 1, 0}, {0, 2, 0, 0, 1}, {1, 0, 0, 0, 0}});
+  const auto first = accessor.Get(0);
+  ASSERT_NE(L2SquaredNeon(query.data(), first.data(), kDim),
+            L2SquaredScalar(query.data(), first.data(), kDim));
+  FlatIndex index(kDim, MetricType::kL2, &accessor);
+  AddAll(index, accessor.size());
+
+  const auto hits = index.Search(query, 3, SearchParams{},
+                                 RowFilter::AllowAll(accessor.size()));
+  ASSERT_TRUE(hits.ok()) << hits.status();
+  ASSERT_EQ(RowIds(hits), (std::vector<RowId>{2, 1, 0}));
+  for (const auto& hit : *hits) {
+    const auto row = accessor.Get(hit.row_id);
+    EXPECT_EQ(
+        std::bit_cast<uint32_t>(hit.distance),
+        std::bit_cast<uint32_t>(L2SquaredNeon(query.data(), row.data(), kDim)));
+  }
 }
 
 TEST(FlatIndexTest, RespectsRowFilter) {
@@ -259,25 +380,30 @@ TEST(FlatIndexTest, NanDistanceRanksLast) {
   // NaN，结果与编译器是否融合乘加无关。
   const float nan = std::numeric_limits<float>::quiet_NaN();
   FakeDenseAccessor accessor(2, {{nan, 0}, {1, 0}, {0, 0}, {nan, 0}});
-  FlatIndex index(2, MetricType::kInnerProduct, &accessor);
-  AddAll(index, 4);
-  const std::vector<float> query = {1, 0};
+  for (const auto kernel : kKernels) {
+    SCOPED_TRACE(static_cast<int>(kernel));
+    FlatIndex index(2, MetricType::kInnerProduct, &accessor, kernel);
+    AddAll(index, 4);
+    const std::vector<float> query = {1, 0};
 
-  const auto hits =
-      index.Search(query, 4, SearchParams{}, RowFilter::AllowAll(4));
-  ASSERT_TRUE(hits.ok()) << hits.status();
-  EXPECT_EQ(RowIds(hits), (std::vector<RowId>{1, 2, 0, 3}));
-  for (const Hit& h : *hits) {
-    EXPECT_FALSE(std::isnan(h.distance)) << h.row_id;
+    const auto hits =
+        index.Search(query, 4, SearchParams{}, RowFilter::AllowAll(4));
+    ASSERT_TRUE(hits.ok()) << hits.status();
+    EXPECT_EQ(RowIds(hits), (std::vector<RowId>{1, 2, 0, 3}));
+    for (const Hit& h : *hits) {
+      EXPECT_FALSE(std::isnan(h.distance)) << h.row_id;
+    }
+    ASSERT_EQ(hits->size(), 4U);
+    EXPECT_EQ((*hits)[2].distance, std::numeric_limits<float>::infinity());
+    EXPECT_EQ((*hits)[3].distance, std::numeric_limits<float>::infinity());
+
+    EXPECT_EQ(
+        RowIds(index.Search(query, 2, SearchParams{}, RowFilter::AllowAll(4))),
+        (std::vector<RowId>{1, 2}));
+    const std::vector<RowId> candidates = {3, 0, 2};
+    EXPECT_EQ(RowIds(index.SearchCandidates(query, 2, candidates)),
+              (std::vector<RowId>{2, 0}));
   }
-  EXPECT_EQ((*hits)[2].distance, std::numeric_limits<float>::infinity());
-
-  EXPECT_EQ(
-      RowIds(index.Search(query, 2, SearchParams{}, RowFilter::AllowAll(4))),
-      (std::vector<RowId>{1, 2}));
-  const std::vector<RowId> candidates = {3, 0, 2};
-  EXPECT_EQ(RowIds(index.SearchCandidates(query, 2, candidates)),
-            (std::vector<RowId>{2, 0}));
 }
 
 TEST(FlatIndexTest, ConcurrentSearchAndAdd) {

@@ -1,4 +1,4 @@
-// Flat 稠密索引的检索基准。参数：行数、维度。
+// Flat 稠密索引的检索基准。参数：行数、维度、距离计算写法。
 
 #include <benchmark/benchmark.h>
 
@@ -19,6 +19,7 @@
 namespace {
 
 using hector::DenseVectorAccessor;
+using hector::DistanceKernel;
 using hector::FlatIndex;
 using hector::MetricType;
 using hector::RowFilter;
@@ -58,9 +59,10 @@ std::vector<float> RandomFloats(size_t n, uint32_t seed) {
 void BM_FlatSearch(benchmark::State& state) {
   const auto rows = static_cast<RowId>(state.range(0));
   const auto dim = static_cast<uint32_t>(state.range(1));
+  const auto kernel = static_cast<DistanceKernel>(state.range(2));
   const InMemoryDenseAccessor accessor(
       dim, RandomFloats(static_cast<size_t>(rows) * dim, 42));
-  FlatIndex index(dim, MetricType::kL2, &accessor);
+  FlatIndex index(dim, MetricType::kL2, &accessor, kernel);
   for (RowId id = 0; id < rows; ++id) {
     if (!index.Add(id).ok()) {
       state.SkipWithError("Add failed");
@@ -80,6 +82,9 @@ void BM_FlatSearch(benchmark::State& state) {
   }
   state.SetItemsProcessed(state.iterations() * rows);
 }
-BENCHMARK(BM_FlatSearch)->Args({1000, 128})->Args({10000, 128});
+BENCHMARK(BM_FlatSearch)
+    ->ArgsProduct({{10000}, {128}, {0, 1, 2}})
+    ->ArgsProduct({{100000}, {128, 768}, {0, 1, 2}})
+    ->ArgNames({"rows", "dim", "kernel"});
 
 }  // namespace

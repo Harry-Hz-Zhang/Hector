@@ -2,8 +2,12 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <random>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -36,6 +40,25 @@ TEST(MetricTest, ScalarKernelsMatchHandComputed) {
       GetDistanceFn(MetricType::kInnerProduct)(a.data(), b.data(), 3), -32.0F);
   EXPECT_FLOAT_EQ(GetDistanceFn(MetricType::kCosine)(a.data(), b.data(), 3),
                   -32.0F);
+}
+
+TEST(MetricTest, DefaultGetDistanceFnIsNeon) {
+  EXPECT_EQ(GetDistanceFn(MetricType::kL2), &L2SquaredNeon);
+
+  std::array<float, 128> a{}, b{};
+  std::mt19937 rng(42);
+  std::uniform_real_distribution<float> dist(-1, 1);
+  for (size_t i = 0; i < a.size(); ++i) {
+    a[i] = dist(rng);
+    b[i] = dist(rng);
+  }
+  const float expected = -InnerProductNeon(a.data(), b.data(), a.size());
+  for (const auto metric : {MetricType::kInnerProduct, MetricType::kCosine}) {
+    const DistanceFn fn = GetDistanceFn(metric);
+    ASSERT_NE(fn, nullptr);
+    EXPECT_EQ(std::bit_cast<uint32_t>(fn(a.data(), b.data(), a.size())),
+              std::bit_cast<uint32_t>(expected));
+  }
 }
 
 TEST(MetricTest, NormalizeRejectsZeroAndNonFinite) {

@@ -25,8 +25,10 @@ class FlatIndex final : public VectorIndex {
  public:
   // accessor 不归索引所有，调用方保证它比索引活得久；accessor->dim() == dim，
   // metric 是合法取值（工厂负责校验）。
+  // kernel 供测试与基准选择距离写法，生产调用使用默认的 NEON。
   FlatIndex(uint32_t dim, MetricType metric,
-            const DenseVectorAccessor* accessor);
+            const DenseVectorAccessor* accessor,
+            DistanceKernel kernel = DistanceKernel::kNeon);
 
   // row id 必须小于 accessor->size() 且互不重复，否则返回 InvalidArgument，
   // 索引保持不变。
