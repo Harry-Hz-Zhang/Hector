@@ -147,7 +147,7 @@ class HectorClient:
     # ---- 运维 ----
 
     def create_snapshot(self):
-        """返回快照对应的 LSN（c0 的服务端返回 UNIMPLEMENTED）。"""
+        """返回快照对应的 LSN。"""
         return self._stub.CreateSnapshot(hector_pb2.CreateSnapshotRequest()).lsn
 
     def get_stats(self, database, table):

@@ -108,6 +108,13 @@ cat "$sample/results.csv"
 cat "$sample/parallel.csv"
 ```
 
+在同一批查询上比较 FP32、int8 精排 k、2k、4k 和自动档。每种精度按同一种子和顺序用原始向量建图。计时包含查询量化、候选检索与原精度重排。CSV 中的 `index_bytes` 包括图和量化缓存，`raw_bytes` 仅含原浮点列。
+
+```bash
+"$bin" quant --dataset synth --base "$sample/base.fvecs" --query "$sample/query.fvecs" \
+    --gt "$sample/gt.ivecs" --csv "$sample/quant.csv" --ef_search 64
+```
+
 数据准备命令如下。
 
 ```bash
@@ -119,6 +126,12 @@ python3.13 -m venv .venv-bench
 ```
 
 SIFT1M 的数据位于 `datasets/sift1m/`。用 `--n` 截取前 10000 或 100000 行时，须为相同规模重新计算精确答案。Cohere 的数据位于 `datasets/cohere100k/`，对 `gt` 和 `run` 都传入 `--metric cosine`。用 `check --gt <计算结果> --ref <参考答案> --k 10` 交叉验证全量数据。合成样本只验证流程。
+
+## 快照、量化与倒排索引
+
+写请求在 WAL 刷盘后发布。调用 `CreateSnapshot` 时写入排队，查询继续。返回值为快照覆盖的最后一条 LSN。快照保留原始行号和墓碑，重启时先从存活行重建索引，再回放增量日志。旧版 WAL 可以读取，升级后会写新版日志与快照，回退旧版本前应保留原数据目录备份。图中墓碑超过 20% 时，快照期间重建并切换该图。
+
+稠密列的 `int8_quantization` 默认关闭。开启后，`rerank_candidates=0` 取本路返回数量的两倍，显式指定时至少取本路返回数量。稀疏列选 `SPARSE_INDEX_TYPE_INVERTED` 使用倒排索引，默认 WAND，可指定逐词累加进行对照。参见 [SciFact 混合评测](bench/hybrid/README.md)。
 
 ## 运行 hectord
 

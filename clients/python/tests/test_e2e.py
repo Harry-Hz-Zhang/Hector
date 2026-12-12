@@ -7,7 +7,7 @@ from pathlib import Path
 import grpc
 import pytest
 
-from hector_client import HectorClient
+from hector_client import HectorClient, hector_pb2
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "demo.py"
 
@@ -35,3 +35,22 @@ def test_e2e_errors_surface_as_rpc_error(hectord):
         with pytest.raises(grpc.RpcError) as excinfo:
             client.list_tables("no_such_db")
     assert excinfo.value.code() == grpc.StatusCode.NOT_FOUND
+
+
+def test_e2e_upsert_snapshot_drop_table(hectord):
+    schema = hector_pb2.TableSchema(name="docs")
+    emb = schema.columns.add(name="emb").dense
+    emb.dim = 1
+    emb.metric = hector_pb2.METRIC_L2
+    row = hector_pb2.Row(primary_key="a")
+    row.fields["emb"].dense.values.append(1.0)
+    with HectorClient(hectord) as client:
+        client.create_database("db")
+        client.create_table("db", schema)
+        assert client.insert("db", "docs", [row]) == 1
+        row.fields["emb"].dense.values[0] = 2.0
+        assert client.upsert("db", "docs", [row]) == 1
+        assert list(client.get("db", "docs", ["a"]).rows) == [row]
+        assert client.create_snapshot() == client.get_stats("db", "docs").last_lsn
+        client.drop_table("db", "docs")
+        assert client.list_tables("db") == []

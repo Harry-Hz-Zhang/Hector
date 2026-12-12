@@ -1,0 +1,2 @@
+# 仅本地模型推理需要。预计算向量路径只使用 Hector Python 客户端。
+sentence-transformers>=3

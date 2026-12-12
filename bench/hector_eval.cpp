@@ -331,7 +331,9 @@ Throughput MeasureParallel(const HnswIndex &graph, const Data &data, const Neigh
     return {static_cast<double>(total) / (static_cast<double>(data.query.size()) * data.k), Median(qps)};
 }
 
-void Run(const Args &args, bool parallel) {
+void Run(const Args &args, std::string_view command) {
+    const bool parallel = command == "parallel";
+    const bool quant = command == "quant";
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     const Data data(args, 10);
     const auto gt = Answers(args.Get("gt"), data.query.size(), data.k);
@@ -352,9 +354,17 @@ void Run(const Args &args, bool parallel) {
     std::string header = "dataset,n,dim,metric,kernel,m,ef_construction,";
     if (parallel) {
         header += "threads,";
+    } else if (quant) {
+        header += "precision,rerank_candidates,";
     }
     header += "ef_search,recall_at_" + std::to_string(data.k);
-    header += parallel ? ",qps,build_s" : ",p50_us,p99_us,qps,build_s,inserts_per_s,graph_bytes,raw_bytes,max_rss_bytes,level0_reachable";
+    if (parallel) {
+        header += ",qps,build_s";
+    } else {
+        header += ",p50_us,p99_us,qps,build_s,inserts_per_s,";
+        header += quant ? "index_bytes" : "graph_bytes";
+        header += ",raw_bytes,max_rss_bytes,level0_reachable";
+    }
     std::ofstream csv(path, std::ios::app | std::ios::ate);
     csv.exceptions(std::ios::failbit | std::ios::badbit);
     if (csv.tellp() == 0) {
@@ -396,6 +406,30 @@ void Run(const Args &args, bool parallel) {
         csv.flush();
     };
 
+    if (quant) {
+        const auto width = args.Count("ef_search", 64);
+        // 固定种子与插入顺序。建图只读浮点列，两次构图的邻接表相同。
+        for (const bool enabled : {false, true}) {
+            HnswIndex graph(dim, data.metric, config, &data.base, kernel, enabled);
+            const double seconds = Build(graph, n);
+            const auto stats = graph.Stats();
+            const auto bytes = graph.MemoryBytes();
+            const auto evaluate = [&](const std::string &label, uint32_t count) {
+                report(label + "," + std::to_string(width), Measure(graph, data, gt, SearchParams{width, count}, repeat), seconds, bytes,
+                       stats.level0_reachable);
+            };
+            if (enabled) {
+                for (const uint32_t count : {data.k, 2 * data.k, 4 * data.k}) {
+                    evaluate("int8," + std::to_string(count), count);
+                }
+                evaluate("int8,auto", 0);
+            } else {
+                evaluate("fp32,0", 0);
+            }
+        }
+        return;
+    }
+
     {
         HnswIndex graph(dim, data.metric, config, &data.base, kernel);
         const double seconds = Build(graph, n);
@@ -422,12 +456,12 @@ int main(int argc, char **argv) {
             Synth(args);
         } else if (command == "gt") {
             GroundTruth(args);
-        } else if (command == "run" || command == "parallel") {
-            Run(args, command == "parallel");
+        } else if (command == "run" || command == "parallel" || command == "quant") {
+            Run(args, command);
         } else if (command == "check") {
             Check(args);
         } else {
-            throw std::invalid_argument("expected synth, gt, run, parallel or check");
+            throw std::invalid_argument("expected synth, gt, run, parallel, quant or check");
         }
     } catch (const std::exception &e) {
         std::cerr << "hector_eval: " << e.what() << '\n';

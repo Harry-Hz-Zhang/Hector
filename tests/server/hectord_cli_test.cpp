@@ -218,6 +218,23 @@ TEST_F(HectordCliTest, SigintShutsDownEvenIfInheritedIgnored) {
     EXPECT_EQ(hectord.WaitForExit(kExitTimeout), 0) << hectord.stderr_text();
 }
 
+TEST_F(HectordCliTest, OccupiedPortFails) {
+    Hectord first({DataDirFlag(dir_ / "first"), "--listen_address=127.0.0.1:0"});
+    ASSERT_TRUE(first.WaitForStderr(" data_dir=", kStartTimeout)) << first.stderr_text();
+    const std::string marker = "listening on ";
+    const auto &log = first.stderr_text();
+    const auto pos = log.find(marker);
+    ASSERT_NE(pos, std::string::npos) << log;
+    const auto start = pos + marker.size();
+    const auto address = log.substr(start, log.find(' ', start) - start);
+
+    Hectord second({DataDirFlag(dir_ / "second"), "--listen_address=" + address});
+    EXPECT_EQ(second.WaitForExit(kStartTimeout), 1) << second.stderr_text();
+    EXPECT_THAT(second.stderr_text(), HasSubstr("failed to bind listen_address=" + address));
+    first.Signal(SIGTERM);
+    EXPECT_EQ(first.WaitForExit(kExitTimeout), 0) << first.stderr_text();
+}
+
 TEST_F(HectordCliTest, SecondInstanceOnSameDirFails) {
     const fs::path data = dir_ / "data";
     Hectord first({DataDirFlag(data), "--listen_address=127.0.0.1:0"});

@@ -65,7 +65,7 @@ add_executable(hector_eval hector_eval.cpp)
 target_link_libraries(hector_eval PRIVATE hector_eval_io hector_common hector_distance hector_index)
 hector_target_defaults(hector_eval)
 
-foreach(case IN ITEMS SynthGtRun Parallel KernelFlag CosineMetric CheckSubcommand RejectsMissingFile)
+foreach(case IN ITEMS SynthGtRun Parallel Quant KernelFlag CosineMetric CheckSubcommand RejectsMissingFile)
   add_test(NAME EvalSmokeTest.${case}
     COMMAND "${CMAKE_COMMAND}" "-DEVAL=$<TARGET_FILE:hector_eval>" "-DCASE=${case}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/eval_smoke.cmake")
