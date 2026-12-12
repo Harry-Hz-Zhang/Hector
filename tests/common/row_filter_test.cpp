@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <optional>
+#include <vector>
 
 import hector.common;
 
@@ -39,6 +40,23 @@ TEST(RowFilterTest, AllowAllHasNoHint) {
     EXPECT_TRUE(filter.Allows(2));
     EXPECT_FALSE(filter.Allows(3));
     EXPECT_EQ(filter.AllowedCountHint(), std::nullopt);
+}
+
+TEST(RowFilterTest, VisibleBelowStopsAtLimit) {
+    Bitmap allow(130);
+    for (RowId id : {0U, 63U, 64U, 90U, 129U}) {
+        allow.Set(id);
+    }
+    ConcurrentBitmap deleted(130);
+    deleted.Set(63);
+    const RowFilter filter(90, &deleted, &allow);
+    EXPECT_FALSE(filter.VisibleBelow(2));
+    const auto rows = filter.VisibleBelow(3);
+    ASSERT_TRUE(rows);
+    EXPECT_EQ(*rows, (std::vector<RowId>{0, 64}));
+    EXPECT_EQ(filter.AllowedCountHint(), 5U);
+    EXPECT_FALSE(RowFilter::AllowAll(3).VisibleBelow(8));
+    EXPECT_TRUE(RowFilter(0, &deleted, &allow).VisibleBelow(3)->empty());
 }
 
 } // namespace

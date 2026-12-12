@@ -2,6 +2,7 @@ module;
 
 #include <cstddef>
 #include <optional>
+#include <vector>
 
 export module hector.common;
 export import :types;
@@ -24,6 +25,8 @@ class RowFilter {
     RowId row_count() const;
     // 有 allow 时返回其 Count()，否则 nullopt。
     std::optional<size_t> AllowedCountHint() const;
+    // 仅对有条件的筛选收集行号。无条件或可见数达到 limit 时返回 nullopt。
+    std::optional<std::vector<RowId>> VisibleBelow(size_t limit) const;
 
   private:
     RowId row_count_;

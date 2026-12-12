@@ -72,11 +72,20 @@ size_t Bitmap::Count() const {
 }
 
 void Bitmap::ForEachSet(const std::function<void(size_t)> &fn) const {
+    ForEachSetWhile([&](size_t bit) {
+        fn(bit);
+        return true;
+    });
+}
+
+void Bitmap::ForEachSetWhile(const std::function<bool(size_t)> &visit) const {
     for (size_t w = 0; w < words_.size(); ++w) {
         uint64_t word = words_[w];
         while (word != 0) {
             const auto bit = static_cast<size_t>(std::countr_zero(word));
-            fn(w * kBitsPerWord + bit);
+            if (!visit(w * kBitsPerWord + bit)) {
+                return;
+            }
             word &= word - 1;
         }
     }

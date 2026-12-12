@@ -31,6 +31,9 @@ class Bitmap {
     // 升序遍历置位下标。
     void ForEachSet(const std::function<void(size_t)> &fn) const;
 
+    // 回调返回 false 时停止。
+    void ForEachSetWhile(const std::function<bool(size_t)> &visit) const;
+
     // 编码：u64 size，随后 ceil(size/64) 个 u64 字。
     absl::Status Save(ByteWriter &out) const;
     // 成功时整体替换当前内容；失败时当前内容不变。

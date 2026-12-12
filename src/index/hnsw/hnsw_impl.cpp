@@ -4,7 +4,9 @@ module;
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <shared_mutex>
 #include <span>
@@ -28,8 +30,8 @@ uint64_t SplitMix64(uint64_t value) {
 } // namespace
 
 HnswIndex::HnswIndex(uint32_t dim, MetricType metric, const HnswConfig &config, const DenseVectorAccessor *accessor, DistanceKernel kernel)
-    : dim_(dim), config_(config), accessor_(accessor), distance_(GetDistanceFn(metric, kernel)), mixed_seed_(SplitMix64(config.seed)),
-      level_scale_(1.0 / std::log(config.m)) {}
+    : dim_(dim), config_(config), accessor_(accessor), metric_(metric), kernel_(kernel), distance_(GetDistanceFn(metric, kernel)),
+      mixed_seed_(SplitMix64(config.seed)), level_scale_(1.0 / std::log(config.m)) {}
 
 int HnswIndex::SampleLevel(RowId id) const {
     const auto bits = SplitMix64(mixed_seed_ ^ id) >> 11U;
@@ -266,13 +268,24 @@ std::vector<Hit> HnswIndex::Search(std::span<const float> query, uint32_t top_k,
     if (max_level_ < 0) {
         return {};
     }
+    const auto ef = std::max(top_k, params.ef_search);
+    // 可见行不足 ef 时图搜索无法填满堆，直接对这些行精确打分。
+    if (const auto visible = filter.VisibleBelow(ef)) {
+        TopK best(top_k, visible->size());
+        for (RowId id : *visible) {
+            if (id < level_.size() && level_[id] >= 0) {
+                best.Push(Score(query, id));
+            }
+        }
+        return std::move(best).Take();
+    }
     thread_local VisitedList visited;
     const auto all = RowFilter::AllowAll(accessor_->size());
     std::vector<Hit> entries{Score(query, entry_)};
     for (int layer = max_level_; layer > 0; --layer) {
         entries = SearchLayer(query, entries, layer, 1, all, visited);
     }
-    auto hits = SearchLayer(query, entries, 0, std::max(top_k, params.ef_search), filter, visited);
+    auto hits = SearchLayer(query, entries, 0, ef, filter, visited);
     hits.resize(std::min<size_t>(hits.size(), top_k));
     return hits;
 }
@@ -294,6 +307,33 @@ size_t HnswIndex::MemoryBytes() const {
         bytes += links.capacity() * sizeof(RowId);
     }
     return bytes;
+}
+
+size_t HnswIndex::DeletedNodes(const ConcurrentBitmap &tombstones) const {
+    std::shared_lock lock(mu_);
+    size_t deleted = 0;
+    for (RowId id = 0; id < level_.size(); ++id) {
+        if (level_[id] >= 0 && tombstones.Test(id)) {
+            ++deleted;
+        }
+    }
+    return deleted;
+}
+
+std::unique_ptr<HnswIndex> HnswIndex::RebuildLive(RowId published, const ConcurrentBitmap &tombstones, uint32_t threads) const {
+    std::vector<RowId> live;
+    {
+        std::shared_lock lock(mu_);
+        live.reserve(count_);
+        for (RowId id = 0; id < level_.size() && id < published; ++id) {
+            if (level_[id] >= 0 && !tombstones.Test(id)) {
+                live.push_back(id);
+            }
+        }
+    }
+    auto fresh = std::make_unique<HnswIndex>(dim_, metric_, config_, accessor_, kernel_);
+    fresh->Build(live, threads);
+    return fresh;
 }
 
 GraphStats HnswIndex::Stats() const {

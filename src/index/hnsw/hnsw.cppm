@@ -1,6 +1,7 @@
 module;
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <shared_mutex>
 #include <span>
 #include <vector>
@@ -32,6 +33,9 @@ class HnswIndex final : public VectorIndex {
     size_t Size() const override;
     size_t MemoryBytes() const override;
     GraphStats Stats() const;
+    size_t DeletedNodes(const ConcurrentBitmap &tombstones) const;
+    // 调用方串行安排写入，旧图及原始列仍供已开始的查询使用。
+    std::unique_ptr<HnswIndex> RebuildLive(RowId published, const ConcurrentBitmap &tombstones, uint32_t threads) const;
     int LevelOf(RowId id) const;
 
   private:
@@ -60,6 +64,8 @@ class HnswIndex final : public VectorIndex {
     uint32_t dim_;
     HnswConfig config_;
     const DenseVectorAccessor *accessor_;
+    MetricType metric_;
+    DistanceKernel kernel_;
     DistanceFn distance_;
     uint64_t mixed_seed_;
     double level_scale_;

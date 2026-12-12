@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <future>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <random>
@@ -469,6 +470,65 @@ TEST(HnswIndexTest, ConcurrentBatchRecallAndDegree) {
         }
     }
     EXPECT_GE(matched, 950U);
+}
+
+TEST(HnswIndexTest, SelectiveFilterScoresOnlyVisibleIndexedRows) {
+    FakeDenseAccessor data(1, {{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}});
+    HnswIndex graph(1, MetricType::kL2, kConfig, &data);
+    graph.Build(std::array<RowId, 5>{0, 2, 3, 4, 7}, 1);
+    Bitmap allow(8);
+    for (RowId id : {1U, 2U, 3U, 4U, 7U}) {
+        allow.Set(id);
+    }
+    ConcurrentBitmap deleted(8);
+    deleted.Set(3);
+    data.ResetCounts();
+    const auto hits = graph.Search(std::array{3.F}, 5, {}, RowFilter(7, &deleted, &allow));
+    ASSERT_EQ(hits.size(), 2U);
+    EXPECT_EQ(hits[0].row_id, 2U);
+    EXPECT_EQ(hits[1].row_id, 4U);
+    for (RowId id = 0; id < 8; ++id) {
+        EXPECT_EQ(data.get_count(id), id == 2 || id == 4 ? 1 : 0);
+    }
+}
+
+TEST(HnswIndexTest, RebuildCountsOnlyRemainingTombstones) {
+    FakeDenseAccessor data(1, {{0}, {1}, {2}, {3}, {4}, {5}});
+    HnswIndex graph(1, MetricType::kL2, kConfig, &data);
+    AddRows(graph, 6);
+    ConcurrentBitmap deleted(6);
+    deleted.Set(1);
+    deleted.Set(2);
+    EXPECT_EQ(graph.DeletedNodes(deleted), 2U);
+    auto prefix = graph.RebuildLive(4, deleted, 1);
+    ASSERT_EQ(prefix->Size(), 2U);
+    auto published = prefix->Search(data.Get(5), 6, {}, RowFilter::AllowAll(6));
+    ASSERT_EQ(published.size(), 2U);
+    EXPECT_EQ(published[0].row_id, 3U);
+    EXPECT_EQ(published[1].row_id, 0U);
+    auto resumed = prefix->RebuildLive(4, deleted, 1);
+    resumed->Add(4);
+    resumed->Add(5);
+    EXPECT_EQ(resumed->Size(), 4U);
+    EXPECT_EQ(resumed->Search(data.Get(5), 1, {}, RowFilter::AllowAll(6)).at(0).row_id, 5U);
+    auto next = graph.RebuildLive(6, deleted, 2);
+    EXPECT_EQ(next->Size(), 4U);
+    EXPECT_EQ(graph.Size(), 6U);
+    EXPECT_EQ(next->DeletedNodes(deleted), 0U);
+    for (RowId id : {0U, 3U, 4U, 5U}) {
+        EXPECT_EQ(next->LevelOf(id), graph.LevelOf(id));
+    }
+    auto hits = next->Search(data.Get(4), 6, {}, RowFilter::AllowAll(6));
+    ASSERT_EQ(hits.size(), 4U);
+    EXPECT_EQ(hits[0].row_id, 4U);
+    EXPECT_EQ(graph.Search(data.Get(1), 6, {}, RowFilter::AllowAll(6)).size(), 6U);
+    deleted.Set(4);
+    EXPECT_EQ(next->DeletedNodes(deleted), 1U);
+    EXPECT_EQ(graph.DeletedNodes(deleted), 3U);
+    deleted.Set(0);
+    deleted.Set(3);
+    deleted.Set(5);
+    EXPECT_EQ(next->RebuildLive(6, deleted, 2)->Size(), 0U);
 }
 
 } // namespace

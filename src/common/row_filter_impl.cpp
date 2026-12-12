@@ -2,6 +2,7 @@ module;
 
 #include <cstddef>
 #include <optional>
+#include <vector>
 
 module hector.common;
 
@@ -29,6 +30,27 @@ std::optional<size_t> RowFilter::AllowedCountHint() const {
         return std::nullopt;
     }
     return allow_->Count();
+}
+
+std::optional<std::vector<RowId>> RowFilter::VisibleBelow(size_t limit) const {
+    if (!allow_) {
+        return std::nullopt;
+    }
+    std::vector<RowId> rows;
+    allow_->ForEachSetWhile([&](size_t bit) {
+        if (bit >= row_count_) {
+            return false;
+        }
+        const auto id = static_cast<RowId>(bit);
+        if (Allows(id)) {
+            rows.push_back(id);
+        }
+        return rows.size() < limit;
+    });
+    if (rows.size() >= limit) {
+        return std::nullopt;
+    }
+    return rows;
 }
 
 } // namespace hector
