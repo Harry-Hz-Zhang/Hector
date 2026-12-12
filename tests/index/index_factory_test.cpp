@@ -17,13 +17,29 @@ using ::hector::testing::FakeDenseAccessor;
 using ::hector::testing::FakeSparseAccessor;
 using ::testing::HasSubstr;
 
+TEST(IndexFactoryTest, CreatesHnswAndSearches) {
+    const FakeDenseAccessor dense(2, {{0, 0}, {2, 0}, {3, 0}});
+    auto index = MakeVectorIndex(DenseIndexConfig{2, MetricType::kL2, DenseIndexKind::kHnsw, {16, 200}}, &dense);
+    ASSERT_TRUE(index.ok()) << index.status();
+    ASSERT_NE(dynamic_cast<HnswIndex *>(index->get()), nullptr);
+    for (RowId i = 0; i < dense.size(); ++i) {
+        (*index)->Add(i);
+    }
+    EXPECT_EQ((*index)->Size(), 3U);
+    const auto hits = (*index)->Search(dense.Get(1), 2, {}, RowFilter::AllowAll(dense.size()));
+    ASSERT_EQ(hits.size(), 2U);
+    EXPECT_EQ(hits[0].row_id, 1U);
+    EXPECT_EQ(hits[1].row_id, 2U);
+    EXPECT_FLOAT_EQ(hits[1].distance, 1.0F);
+}
+
 TEST(IndexFactoryTest, UnimplementedKindsAreRejected) {
     const FakeDenseAccessor dense(4, {});
     const FakeSparseAccessor sparse({});
 
-    const auto hnsw = MakeVectorIndex(DenseIndexConfig{4, MetricType::kL2, DenseIndexKind::kHnsw, {}}, &dense);
+    const auto hnsw = MakeVectorIndex(DenseIndexConfig{4, MetricType::kL2, DenseIndexKind::kHnsw, {16, 200}, true}, &dense);
     EXPECT_EQ(hnsw.status().code(), absl::StatusCode::kUnimplemented);
-    EXPECT_THAT(std::string(hnsw.status().message()), HasSubstr("c2"));
+    EXPECT_THAT(std::string(hnsw.status().message()), HasSubstr("c6"));
 
     const auto inverted = MakeSparseIndex(SparseIndexKind::kInverted, &sparse);
     EXPECT_EQ(inverted.status().code(), absl::StatusCode::kUnimplemented);

@@ -37,7 +37,7 @@ function(hector_add_quality_targets)
     string(MAKE_C_IDENTIFIER "tidy_${relative}" target)
     add_custom_target(${target}
       COMMAND "${HECTOR_CLANG_TIDY_EXE}" -p "${PROJECT_BINARY_DIR}" --quiet "${source}"
-      DEPENDS hector_tests hector_distance_tests hector_server_tests hector_bench hectord
+      DEPENDS hector_tests hector_distance_tests hector_server_tests hector_bench hectord hector_eval hector_eval_tests
       VERBATIM)
     add_dependencies(hector_tidy_check ${target})
   endforeach()

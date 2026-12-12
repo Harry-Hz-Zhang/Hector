@@ -37,10 +37,10 @@ constexpr uint16_t kTypeUpsert = 6;
 constexpr uint16_t kTypeDelete = 7;
 
 // 列：emb（稠密 dim=2 COSINE）、year（int64）。
-Schema DocsSchema(std::string name = "docs", DenseIndexKind index = DenseIndexKind::kFlat) {
+Schema DocsSchema(std::string name = "docs", DenseIndexKind index = DenseIndexKind::kFlat, bool int8 = false) {
     auto schema = Schema::Create(
         std::move(name),
-        {ColumnDef{"emb", DenseColumnSpec{.dim = 2, .metric = MetricType::kCosine, .index = index, .hnsw = {}, .int8_quantization = false}},
+        {ColumnDef{"emb", DenseColumnSpec{.dim = 2, .metric = MetricType::kCosine, .index = index, .hnsw = {}, .int8_quantization = int8}},
          ColumnDef{"year", ScalarType::kInt64}});
     EXPECT_TRUE(schema.ok()) << schema.status();
     return *std::move(schema);
@@ -88,6 +88,21 @@ class EngineTest : public ::testing::Test {
     FakeWal *wal_ = nullptr;
     std::unique_ptr<Engine> engine_;
 };
+
+TEST_F(EngineTest, CreatesHnswTable) {
+    ASSERT_TRUE(engine_->CreateDatabase("db").ok());
+    ASSERT_TRUE(engine_->CreateTable("db", DocsSchema("docs", DenseIndexKind::kHnsw)).ok());
+    auto tables = engine_->ListTables("db");
+    ASSERT_TRUE(tables.ok()) << tables.status();
+    EXPECT_THAT(*tables, ElementsAre("docs"));
+    auto table = engine_->GetTable("db", "docs");
+    ASSERT_TRUE(table.ok()) << table.status();
+    const auto &dense = std::get<DenseColumnSpec>((*table)->schema().columns().front().spec);
+    EXPECT_EQ(dense.index, DenseIndexKind::kHnsw);
+    EXPECT_EQ(dense.hnsw.m, 16U);
+    EXPECT_EQ(dense.hnsw.ef_construction, 200U);
+    EXPECT_EQ(dense.hnsw.seed, 42U);
+}
 
 TEST_F(EngineTest, CatalogLifecycle) {
     ASSERT_TRUE(engine_->CreateDatabase("b").ok());
@@ -237,8 +252,7 @@ TEST_F(EngineTest, FailedValidationAppendsNothing) {
     ASSERT_TRUE(none.ok()) << none.status();
     EXPECT_EQ(none->affected, 0U);
     EXPECT_EQ(none->lsn, 0U);
-    // HNSW 尚未实现。
-    EXPECT_EQ(engine_->CreateTable("db", DocsSchema("h", DenseIndexKind::kHnsw)).code(), absl::StatusCode::kUnimplemented);
+    EXPECT_EQ(engine_->CreateTable("db", DocsSchema("h", DenseIndexKind::kHnsw, /*int8=*/true)).code(), absl::StatusCode::kUnimplemented);
     auto tables = engine_->ListTables("db");
     ASSERT_TRUE(tables.ok());
     EXPECT_THAT(*tables, ElementsAre("docs"));

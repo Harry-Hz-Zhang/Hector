@@ -18,3 +18,7 @@ __pycache__/
 # hectord 默认数据目录
 hector_data/
 *.egg-info/
+
+# HNSW 评测数据与依赖
+datasets/
+.venv-bench/

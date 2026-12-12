@@ -226,7 +226,7 @@ absl::Status Engine::DoCreateTable(std::string_view database, Schema schema, Lsn
     if (position != tables.end() && position->first == schema.table_name()) {
         return absl::AlreadyExistsError(absl::StrCat("table \"", schema.table_name(), "\" already exists in database \"", database, "\""));
     }
-    // HNSW、INVERTED、int8 在这里由索引工厂拒绝，不写 WAL。
+    // INVERTED、int8 在这里由索引工厂拒绝，不写 WAL。
     HECTOR_ASSIGN_OR_RETURN(std::shared_ptr<Table> created, Table::Create(std::move(schema)));
     std::string name = created->schema().table_name();
     if (replay_lsn == 0) {

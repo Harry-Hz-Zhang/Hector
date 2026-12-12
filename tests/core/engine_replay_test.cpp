@@ -36,12 +36,10 @@ using ::testing::HasSubstr;
 constexpr uint32_t kDim = 8;
 
 // 列：emb（稠密 dim=kDim COSINE）、year（int64）。
-Schema DocsSchema(std::string name = "docs") {
+Schema DocsSchema(std::string name = "docs", DenseIndexKind index = DenseIndexKind::kFlat) {
     auto schema = Schema::Create(
         std::move(name),
-        {ColumnDef{
-             "emb",
-             DenseColumnSpec{.dim = kDim, .metric = MetricType::kCosine, .index = DenseIndexKind::kFlat, .hnsw = {}, .int8_quantization = false}},
+        {ColumnDef{"emb", DenseColumnSpec{.dim = kDim, .metric = MetricType::kCosine, .index = index, .hnsw = {}, .int8_quantization = false}},
          ColumnDef{"year", ScalarType::kInt64}});
     EXPECT_TRUE(schema.ok()) << schema.status();
     return *std::move(schema);
@@ -171,6 +169,52 @@ TEST_F(EngineReplayTest, RestartRestoresState) {
     auto more = engine->Insert("db", "docs", Rows({Row("d", RandomVector(rng))}));
     ASSERT_TRUE(more.ok()) << more.status();
     EXPECT_EQ(more->lsn, lsn_before + 1);
+}
+
+TEST_F(EngineReplayTest, HnswReplayGivesSameResults) {
+    std::mt19937 rng(42); // NOLINT(bugprone-random-generator-seed) 固定样本便于复现。
+    std::vector<RowInput> rows;
+    for (int i = 0; i < 2000; ++i) {
+        rows.push_back(Row(absl::StrCat("p", i), RandomVector(rng)));
+    }
+    std::vector<SearchRequest> queries;
+    for (int i = 0; i < 5; ++i) {
+        queries.push_back(DenseQuery(RandomVector(rng), 10));
+        queries.back().routes.front().ef_search = 10;
+    }
+    std::vector<std::vector<std::string>> expected;
+    {
+        auto engine = MustOpen();
+        ASSERT_NE(engine, nullptr);
+        ASSERT_TRUE(engine->CreateDatabase("db").ok());
+        ASSERT_TRUE(engine->CreateTable("db", DocsSchema("docs", DenseIndexKind::kHnsw)).ok());
+        ASSERT_TRUE(engine->Insert("db", "docs", std::move(rows)).ok());
+        auto table = engine->GetTable("db", "docs");
+        ASSERT_TRUE(table.ok()) << table.status();
+        for (const auto &query : queries) {
+            const auto result = (*table)->Search(query);
+            ASSERT_TRUE(result.ok()) << result.status();
+            ASSERT_EQ(result->rows.size(), 10U);
+            auto &keys = expected.emplace_back();
+            for (const auto &row : result->rows) {
+                keys.push_back(row.primary_key);
+            }
+        }
+    }
+
+    auto engine = MustOpen();
+    ASSERT_NE(engine, nullptr);
+    auto table = engine->GetTable("db", "docs");
+    ASSERT_TRUE(table.ok()) << table.status();
+    EXPECT_EQ(std::get<DenseColumnSpec>((*table)->schema().columns().front().spec).index, DenseIndexKind::kHnsw);
+    for (size_t i = 0; i < queries.size(); ++i) {
+        const auto result = (*table)->Search(queries[i]);
+        ASSERT_TRUE(result.ok()) << result.status();
+        ASSERT_EQ(result->rows.size(), expected[i].size());
+        for (size_t j = 0; j < expected[i].size(); ++j) {
+            EXPECT_EQ(result->rows[j].primary_key, expected[i][j]) << "query=" << i << ", rank=" << j;
+        }
+    }
 }
 
 TEST_F(EngineReplayTest, SearchAfterRestartMatches) {

@@ -3,8 +3,11 @@ target_sources(hector_index
     PUBLIC FILE_SET CXX_MODULES FILES
         index.cppm
         api.cppm
+        hnsw/hnsw.cppm
+    PRIVATE FILE_SET index_private TYPE CXX_MODULES FILES top_k.cppm
     PRIVATE
         flat_index_impl.cpp
+        hnsw/hnsw_impl.cpp
         flat_sparse_index_impl.cpp
         index_factory_impl.cpp)
 target_link_libraries(hector_index PUBLIC hector_common hector_distance)

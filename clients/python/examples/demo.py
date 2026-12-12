@@ -54,7 +54,12 @@ def build_schema(sparse_max_dim):
         columns=[
             hector_pb2.ColumnDef(
                 name="emb",
-                dense=hector_pb2.DenseVectorColumn(dim=DIM, metric=hector_pb2.METRIC_COSINE),
+                dense=hector_pb2.DenseVectorColumn(
+                    dim=DIM,
+                    metric=hector_pb2.METRIC_COSINE,
+                    index_type=hector_pb2.DENSE_INDEX_TYPE_HNSW,
+                    hnsw=hector_pb2.HnswParams(m=16, ef_construction=200),
+                ),
             ),
             hector_pb2.ColumnDef(
                 name="text_sparse",
@@ -86,7 +91,7 @@ def build_rows(vectors, sparse_docs):
 
 
 def dense_route(vector):
-    return hector_pb2.SearchRoute(column="emb", dense=hector_pb2.DenseVector(values=vector))
+    return hector_pb2.SearchRoute(column="emb", dense=hector_pb2.DenseVector(values=vector), ef_search=64)
 
 
 def sparse_route(indices, values):

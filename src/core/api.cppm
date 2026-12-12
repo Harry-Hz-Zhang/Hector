@@ -65,7 +65,7 @@ class Schema {
     // HNSW 参数先把 0 换成默认值（m=16、ef_construction=200），再校验 m 在
     // 2 到 128、ef_construction 在 m 到 4096；稀疏 max_dim 至少为 1。
     // 失败返回 InvalidArgument，消息含出错的表名、列名或字段名。
-    // HNSW、INVERTED、int8 在这里合法，由 Table::Create 的索引工厂拒绝。
+    // INVERTED、int8 在这里合法，由 Table::Create 的索引工厂拒绝。
     static absl::StatusOr<Schema> Create(std::string table_name, std::vector<ColumnDef> columns);
 
     const std::string &table_name() const;

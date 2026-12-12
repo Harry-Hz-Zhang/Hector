@@ -76,7 +76,7 @@ class Engine {
     // 字典序。
     std::vector<std::string> ListDatabases() const;
 
-    // 表名取 schema.table_name()；重名返回 AlreadyExists；HNSW、INVERTED、int8
+    // 表名取 schema.table_name()；重名返回 AlreadyExists；INVERTED、int8
     // 返回 Unimplemented（由 Table::Create 的索引工厂拒绝）。
     absl::Status CreateTable(std::string_view database, Schema schema);
     absl::Status DropTable(std::string_view database, std::string_view table);

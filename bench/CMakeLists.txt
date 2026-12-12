@@ -47,3 +47,28 @@ add_test(NAME BenchSmokeTest.ListsAllCases
   COMMAND "${CMAKE_COMMAND}" "-DBENCH=$<TARGET_FILE:hector_bench>"
     "-DARGS=--benchmark_list_tests=true"
     "-DCOUNT_REGEX=^BM_" -DCOUNT=39 -P "${bench_smoke}")
+
+add_library(hector_eval_io STATIC)
+target_sources(hector_eval_io
+    PUBLIC FILE_SET CXX_MODULES FILES eval_io.cppm
+    PRIVATE eval_io_impl.cpp)
+target_link_libraries(hector_eval_io PUBLIC absl::status absl::statusor)
+hector_target_defaults(hector_eval_io)
+
+add_executable(hector_eval_tests eval_io_test.cpp)
+target_link_libraries(hector_eval_tests PRIVATE hector_eval_io GTest::gtest_main)
+hector_target_defaults(hector_eval_tests)
+include(GoogleTest)
+gtest_discover_tests(hector_eval_tests)
+
+add_executable(hector_eval hector_eval.cpp)
+target_link_libraries(hector_eval PRIVATE hector_eval_io hector_common hector_distance hector_index)
+hector_target_defaults(hector_eval)
+
+foreach(case IN ITEMS SynthGtRun KernelFlag CosineMetric CheckSubcommand RejectsMissingFile)
+  add_test(NAME EvalSmokeTest.${case}
+    COMMAND "${CMAKE_COMMAND}" "-DEVAL=$<TARGET_FILE:hector_eval>" "-DCASE=${case}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/eval_smoke.cmake")
+endforeach()
+set_tests_properties(EvalSmokeTest.RejectsMissingFile PROPERTIES
+    PASS_REGULAR_EXPRESSION "hector_eval: .*eval_smoke: exit code 1")

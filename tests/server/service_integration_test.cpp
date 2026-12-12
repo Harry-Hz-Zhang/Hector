@@ -186,7 +186,7 @@ class ServiceIntegrationTest : public ::testing::Test {
         stub_ = v1::HectorService::NewStub(grpc::CreateCustomChannel(running->address, grpc::InsecureChannelCredentials(), args));
     }
 
-    grpc::Status CreateDocsTable() {
+    grpc::Status CreateDocsTable(v1::TableSchema schema = DocsSchema()) {
         v1::CreateDatabaseRequest db_request;
         db_request.set_name("db");
         v1::CreateDatabaseResponse db_response;
@@ -197,7 +197,7 @@ class ServiceIntegrationTest : public ::testing::Test {
         }
         v1::CreateTableRequest request;
         request.set_database("db");
-        *request.mutable_schema() = DocsSchema();
+        *request.mutable_schema() = std::move(schema);
         v1::CreateTableResponse response;
         grpc::ClientContext context;
         return stub_->CreateTable(&context, request, &response);
@@ -216,6 +216,51 @@ class ServiceIntegrationTest : public ::testing::Test {
     std::unique_ptr<grpc::Server> server_;
     std::unique_ptr<v1::HectorService::Stub> stub_;
 };
+
+TEST_F(ServiceIntegrationTest, HnswTableCreateAndSearch) {
+    // 直接走进程内 gRPC 通道，独立验证协议与引擎之间的索引配置和查询。
+    grpc::ServerBuilder builder;
+    builder.RegisterService(service_.get());
+    server_ = builder.BuildAndStart();
+    ASSERT_NE(server_, nullptr);
+    stub_ = v1::HectorService::NewStub(server_->InProcessChannel({}));
+
+    auto schema = DocsSchema();
+    schema.mutable_columns(0)->mutable_dense()->set_index_type(v1::DENSE_INDEX_TYPE_HNSW);
+    const auto status = CreateDocsTable(std::move(schema));
+    ASSERT_TRUE(status.ok()) << status.error_message();
+
+    v1::DescribeTableRequest describe;
+    describe.set_database("db");
+    describe.set_table("docs");
+    v1::DescribeTableResponse description;
+    grpc::ClientContext describe_context;
+    ASSERT_TRUE(stub_->DescribeTable(&describe_context, describe, &description).ok());
+    ASSERT_EQ(description.schema().columns_size(), 4);
+    const auto &dense = description.schema().columns(0).dense();
+    EXPECT_EQ(dense.index_type(), v1::DENSE_INDEX_TYPE_HNSW);
+    EXPECT_EQ(dense.hnsw().m(), 16U);
+
+    v1::InsertRequest insert;
+    insert.set_database("db");
+    insert.set_table("docs");
+    for (int i = 0; i < 20; ++i) {
+        AddDocRow(insert, absl::StrCat("p", i), {static_cast<float>(i), 0}, {1}, {1}, 2021, "a");
+    }
+    v1::InsertResponse inserted;
+    grpc::ClientContext insert_context;
+    ASSERT_TRUE(stub_->Insert(&insert_context, insert, &inserted).ok());
+    EXPECT_EQ(inserted.inserted(), 20U);
+
+    v1::SearchRequest request;
+    request.set_top_k(3);
+    auto *route = request.add_routes();
+    *route = DenseRoute({7.25F, 0});
+    route->set_ef_search(32);
+    v1::SearchResponse response;
+    ASSERT_TRUE(Search(request, &response).ok());
+    EXPECT_THAT(HitKeys(response), ElementsAre("p7", "p8", "p6"));
+}
 
 TEST_F(ServiceIntegrationTest, EndToEndDenseSparseHybrid) {
     ASSERT_NO_FATAL_FAILURE(StartWithLimit(kDefaultMaxMessageBytes));
@@ -436,7 +481,9 @@ TEST_F(ServiceIntegrationTest, ErrorCodesReachClient) {
         request.set_database("db");
         *request.mutable_schema() = DocsSchema();
         request.mutable_schema()->set_name("hnsw_docs");
-        request.mutable_schema()->mutable_columns(0)->mutable_dense()->set_index_type(v1::DENSE_INDEX_TYPE_HNSW);
+        auto *dense = request.mutable_schema()->mutable_columns(0)->mutable_dense();
+        dense->set_index_type(v1::DENSE_INDEX_TYPE_HNSW);
+        dense->set_int8_quantization(true);
         v1::CreateTableResponse response;
         grpc::ClientContext context;
         EXPECT_EQ(stub_->CreateTable(&context, request, &response).error_code(), grpc::StatusCode::UNIMPLEMENTED);

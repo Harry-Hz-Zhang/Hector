@@ -30,12 +30,11 @@ using ::testing::IsEmpty;
 
 // 列顺序：emb（稠密 dim=2）、sp（稀疏 max_dim=10）、year（int64）、
 // category（string）。
-Schema SearchSchema(MetricType metric) {
-    auto schema = Schema::Create(
-        "docs",
-        {ColumnDef{"emb", DenseColumnSpec{.dim = 2, .metric = metric, .index = DenseIndexKind::kFlat, .hnsw = {}, .int8_quantization = false}},
-         ColumnDef{"sp", SparseColumnSpec{.max_dim = 10, .index = SparseIndexKind::kFlat}}, ColumnDef{"year", ScalarType::kInt64},
-         ColumnDef{"category", ScalarType::kString}});
+Schema SearchSchema(MetricType metric, DenseIndexKind index = DenseIndexKind::kFlat) {
+    auto schema =
+        Schema::Create("docs", {ColumnDef{"emb", DenseColumnSpec{.dim = 2, .metric = metric, .index = index, .hnsw = {}, .int8_quantization = false}},
+                                ColumnDef{"sp", SparseColumnSpec{.max_dim = 10, .index = SparseIndexKind::kFlat}},
+                                ColumnDef{"year", ScalarType::kInt64}, ColumnDef{"category", ScalarType::kString}});
     EXPECT_TRUE(schema.ok()) << schema.status();
     return *std::move(schema);
 }
@@ -162,6 +161,22 @@ TEST_F(TableSearchTest, SingleDenseRouteScoresAndKind) {
     ASSERT_EQ(sparse->rows.size(), 2U);
     EXPECT_FLOAT_EQ(sparse->rows[0].score, 2.0F);
     EXPECT_FLOAT_EQ(sparse->rows[1].score, 1.0F);
+}
+
+TEST_F(TableSearchTest, HnswRouteHonorsFilterAndTombstones) {
+    auto table = Table::Create(SearchSchema(MetricType::kL2, DenseIndexKind::kHnsw));
+    ASSERT_TRUE(table.ok()) << table.status();
+    std::vector<RowInput> rows;
+    for (int i = 0; i < 50; ++i) {
+        rows.push_back(Row("p" + std::to_string(i), {static_cast<float>(i), 0}, {}, 2020 + i % 2));
+    }
+    ASSERT_TRUE(Write(**table, std::move(rows)).ok());
+    ASSERT_TRUE(Delete(**table, {"p1"}).ok());
+    SearchRequest request = Request(5, {DenseRoute({0, 0})});
+    request.filter = Filter{{Condition{.column = "year", .op = CompareOp::kGe, .values = {int64_t{2021}}}}};
+    auto result = (*table)->Search(request);
+    ASSERT_TRUE(result.ok()) << result.status();
+    EXPECT_THAT(Keys(*result), ElementsAre("p3", "p5", "p7", "p9", "p11"));
 }
 
 TEST_F(TableSearchTest, FilterAndTombstoneExcluded) {

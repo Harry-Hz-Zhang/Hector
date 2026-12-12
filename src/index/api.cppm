@@ -53,7 +53,7 @@ struct DenseIndexConfig {
 };
 
 // 访问器不归索引所有：调用方保证它比索引活得久。
-// c0：kHnsw、int8_quantization=true 返回 Unimplemented，消息分别含 c2、c6。
+// 支持 Flat 和 HNSW。int8_quantization=true 返回 Unimplemented，消息含 c6。
 absl::StatusOr<std::unique_ptr<VectorIndex>> MakeVectorIndex(const DenseIndexConfig &config, const DenseVectorAccessor *accessor);
 // c0：kInverted 返回 Unimplemented，消息含 c7。
 absl::StatusOr<std::unique_ptr<SparseIndex>> MakeSparseIndex(SparseIndexKind kind, const SparseVectorAccessor *accessor);

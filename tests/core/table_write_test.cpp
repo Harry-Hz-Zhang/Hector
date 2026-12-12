@@ -397,7 +397,8 @@ TEST_F(TableWriteTest, PrepareRejectsBatchBeyondRowCapacity) {
 }
 
 TEST_F(TableWriteTest, CreateTableWithUnimplementedIndexFails) {
-    EXPECT_EQ(Table::Create(DocsSchema(DenseIndexKind::kHnsw)).status().code(), absl::StatusCode::kUnimplemented);
+    EXPECT_EQ(Table::Create(DocsSchema(DenseIndexKind::kHnsw, SparseIndexKind::kFlat, /*int8=*/true)).status().code(),
+              absl::StatusCode::kUnimplemented);
     EXPECT_EQ(Table::Create(DocsSchema(DenseIndexKind::kFlat, SparseIndexKind::kInverted)).status().code(), absl::StatusCode::kUnimplemented);
     EXPECT_EQ(Table::Create(DocsSchema(DenseIndexKind::kFlat, SparseIndexKind::kFlat, /*int8=*/true)).status().code(),
               absl::StatusCode::kUnimplemented);

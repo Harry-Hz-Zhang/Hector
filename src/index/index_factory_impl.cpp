@@ -11,11 +11,11 @@ import hector.common;
 namespace hector {
 
 absl::StatusOr<std::unique_ptr<VectorIndex>> MakeVectorIndex(const DenseIndexConfig &config, const DenseVectorAccessor *accessor) {
-    if (config.kind == DenseIndexKind::kHnsw) {
-        return absl::UnimplementedError("HNSW index is not implemented yet (planned for c2)");
-    }
     if (config.int8_quantization) {
         return absl::UnimplementedError("int8 quantization is not implemented yet (planned for c6)");
+    }
+    if (config.kind == DenseIndexKind::kHnsw) {
+        return std::make_unique<HnswIndex>(config.dim, config.metric, config.hnsw, accessor);
     }
     return std::make_unique<FlatIndex>(config.dim, config.metric, accessor);
 }

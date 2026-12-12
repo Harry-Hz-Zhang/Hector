@@ -18,6 +18,8 @@ set(_hector_required_ignores
   "clients/python/hector_client/_gen/"
   "__pycache__/"
   "hector_data/"
+  "datasets/"
+  ".venv-bench/"
 )
 
 file(STRINGS "${HECTOR_GITIGNORE}" _hector_raw_lines ENCODING UTF-8)

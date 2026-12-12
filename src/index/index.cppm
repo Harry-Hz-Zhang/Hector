@@ -8,6 +8,7 @@ module;
 
 export module hector.index;
 export import :api;
+export import :hnsw;
 import hector.common;
 import hector.distance;
 

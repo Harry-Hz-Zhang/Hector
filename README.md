@@ -81,6 +81,35 @@ build/release/hector_bench --benchmark_repetitions=5 \
   --benchmark_out=bench/results/local.json --benchmark_out_format=json
 ```
 
+## HNSW 评测
+
+`hector_eval` 可单独构建。以下命令生成聚类样本，计算精确答案，比较两档搜索宽度与精确扫描。每次实验使用新目录，已有 CSV 会追加数据。
+
+```bash
+cmake --preset release && cmake --build --preset release --target hector_eval hector_eval_tests
+bin=build/release/hector_eval
+mkdir -p datasets
+sample=$(mktemp -d datasets/synth.XXXXXX)
+"$bin" synth --out "$sample"
+"$bin" gt --base "$sample/base.fvecs" --query "$sample/query.fvecs" --out "$sample/gt.ivecs" --k 100
+"$bin" check --gt "$sample/gt.ivecs" --ref "$sample/gt.ivecs" --k 10
+"$bin" run --dataset synth --base "$sample/base.fvecs" --query "$sample/query.fvecs" \
+    --gt "$sample/gt.ivecs" --csv "$sample/results.csv" --ef_list 10,64 --flat_baseline
+cat "$sample/results.csv"
+```
+
+默认使用平方欧氏距离、NEON、M=16、建图宽度 200 和 top 10。检索先预热一遍，再计时三遍，分别取 P50、P99 和吞吐的中位数。数据准备命令如下。
+
+```bash
+bash bench/scripts/fetch_sift1m.sh
+bash bench/scripts/fetch_sift1m.sh --verify-only
+python3.13 -m venv .venv-bench
+.venv-bench/bin/python -m pip install -r bench/scripts/requirements.txt
+.venv-bench/bin/python bench/scripts/prepare_cohere.py
+```
+
+SIFT1M 的数据位于 `datasets/sift1m/`。用 `--n` 截取前 10000 或 100000 行时，须为相同规模重新计算精确答案。Cohere 的数据位于 `datasets/cohere100k/`，对 `gt` 和 `run` 都传入 `--metric cosine`。用 `check --gt <计算结果> --ref <参考答案> --k 10` 交叉验证全量数据。合成样本只验证流程。
+
 ## 运行 hectord
 
 `hectord` 是 Hector 的 gRPC 服务端（协议见 `proto/hector/v1/hector.proto`）。在仓库根目录执行，它会在前台运行，按 Ctrl+C（SIGINT）或发送 SIGTERM 后正常退出，退出码为 0：
@@ -104,6 +133,8 @@ grpcurl -plaintext -import-path proto -proto hector/v1/hector.proto 127.0.0.1:50
 ```
 
 ## Python 演示
+
+演示用 HNSW 索引检索 emb 列，M=16、建图宽度 200、搜索宽度 64。当前服务重启时需要回放预写日志并逐行重建图，建议先用小表演示。
 
 Python 客户端位于 `clients/python/`，包名 `hector_client`，需要 Python 3.14。下面的命令在仓库根目录执行：先创建虚拟环境并安装依赖（需要联网），再生成 gRPC 存根。生成的代码在 `clients/python/hector_client/_gen/`，与 `.venv/` 一样不入库；proto 变化后重新执行 `gen_proto.sh` 即可。
 

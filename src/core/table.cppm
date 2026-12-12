@@ -52,7 +52,7 @@ struct ColumnSlot {
 // 读操作（Get、Search、Stats）可与写者和其他读者并发。
 class Table {
   public:
-    // 为每个向量列调用工厂创建索引；工厂返回的错误（如 HNSW、INVERTED、int8
+    // 为每个向量列调用工厂创建索引；工厂返回的错误（如 INVERTED、int8
     // 的 Unimplemented）原样返回。
     static absl::StatusOr<std::unique_ptr<Table>> Create(Schema schema, const TableOptions &options = {});
 
