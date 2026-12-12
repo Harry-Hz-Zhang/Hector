@@ -532,5 +532,62 @@ TEST(HnswIndexTest, RebuildCountsOnlyRemainingTombstones) {
     EXPECT_EQ(next->RebuildLive(6, deleted, 2)->Size(), 0U);
 }
 
+TEST(HnswIndexTest, Int8GraphRetainsFloatTopologyAndReranks) {
+    FakeDenseAccessor data(kDim, Clustered(257));
+    HnswIndex graph(kDim, MetricType::kL2, kConfig, &data, DistanceKernel::kNeon, true);
+    HnswIndex original(kDim, MetricType::kL2, kConfig, &data);
+    AddRows(graph, 256);
+    AddRows(original, 256);
+    const auto stats = original.Stats();
+    const auto actual = graph.Stats();
+    EXPECT_EQ(actual.nodes_per_level, stats.nodes_per_level);
+    EXPECT_EQ(actual.mean_degree, stats.mean_degree);
+    EXPECT_EQ(actual.max_degree, stats.max_degree);
+    EXPECT_EQ(actual.level0_reachable, stats.level0_reachable);
+    EXPECT_GE(graph.MemoryBytes(), original.MemoryBytes() + 256 * (kDim + sizeof(Int8Params)));
+
+    const auto query = data.Get(256);
+    data.ResetCounts();
+    const auto hits = graph.Search(query, 5, {4, 16}, RowFilter::AllowAll(256));
+    ASSERT_EQ(hits.size(), 5U);
+    int reads = 0;
+    for (RowId id = 0; id < 256; ++id) {
+        reads += data.get_count(id);
+    }
+    EXPECT_EQ(reads, 16);
+    EXPECT_TRUE(std::is_sorted(hits.begin(), hits.end(), HitLess));
+    for (const auto &hit : hits) {
+        EXPECT_EQ(hit.distance, L2SquaredNeon(query.data(), data.Get(hit.row_id).data(), kDim));
+    }
+}
+
+TEST(HnswIndexTest, Int8CodesSurviveNonContiguousBatchAndLiveRebuild) {
+    FakeDenseAccessor data(2, {{0, 0}, {127, 0.375F}, {0, 0}, {127, 0}, {0, 0}, {0, 0}, {0, 0}, {127, 5}, {127, -3}});
+    HnswIndex graph(2, MetricType::kL2, kConfig, &data, DistanceKernel::kScalar, true);
+    graph.Build(std::array<RowId, 3>{1, 3, 7}, 2);
+    graph.Add(8);
+    ConcurrentBitmap deleted(9);
+    deleted.Set(7);
+    auto rebuilt = graph.RebuildLive(9, deleted, 2);
+    ASSERT_EQ(rebuilt->Size(), 3U);
+    const std::array query{127.F, 0.F};
+    const RowFilter live(9, &deleted, nullptr);
+    for (const auto *index : {&graph, rebuilt.get()}) {
+        const auto single = index->Search(query, 1, {64, 1}, live);
+        ASSERT_EQ(single.size(), 1U);
+        EXPECT_EQ(single[0].row_id, 1U);
+        EXPECT_EQ(single[0].distance, 0.140625F);
+        data.ResetCounts();
+        const auto automatic = index->Search(query, 1, {}, live);
+        ASSERT_EQ(automatic.size(), 1U);
+        EXPECT_EQ(automatic[0].row_id, 3U);
+        EXPECT_EQ(automatic[0].distance, 0.F);
+        EXPECT_EQ(data.get_count(1), 1);
+        EXPECT_EQ(data.get_count(3), 1);
+        EXPECT_EQ(data.get_count(7), 0);
+        EXPECT_EQ(data.get_count(8), 0);
+    }
+}
+
 } // namespace
 } // namespace hector

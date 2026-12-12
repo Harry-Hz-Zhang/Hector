@@ -105,7 +105,8 @@ absl::StatusOr<std::unique_ptr<Engine>> Engine::Start(std::unique_ptr<Wal> wal, 
 
 absl::Status Engine::Recover() {
     std::lock_guard<std::mutex> lock(write_mu_);
-    return wal_->Replay(0, [this](const WalRecord &record) {
+    HECTOR_ASSIGN_OR_RETURN(const Lsn base, wal_->LoadSnapshot([this](ByteReader &in) { return LoadCatalog(in); }));
+    return wal_->Replay(base, [this](const WalRecord &record) {
         if (absl::Status s = ReplayRecord(record); !s.ok()) {
             return absl::DataLossError(absl::StrCat("wal record at lsn ", record.lsn, " (type ", record.type, "): ", s.message()));
         }
@@ -226,7 +227,6 @@ absl::Status Engine::DoCreateTable(std::string_view database, Schema schema, Lsn
     if (position != tables.end() && position->first == schema.table_name()) {
         return absl::AlreadyExistsError(absl::StrCat("table \"", schema.table_name(), "\" already exists in database \"", database, "\""));
     }
-    // INVERTED、int8 在这里由索引工厂拒绝，不写 WAL。
     HECTOR_ASSIGN_OR_RETURN(std::shared_ptr<Table> created, Table::Create(std::move(schema)));
     std::string name = created->schema().table_name();
     if (replay_lsn == 0) {
@@ -372,8 +372,6 @@ absl::StatusOr<WriteResult> Engine::Delete(std::string_view database, std::strin
     HECTOR_RETURN_IF_ERROR(CheckWritable());
     return DoDelete(database, table, primary_keys, 0);
 }
-
-absl::StatusOr<Lsn> Engine::CreateSnapshot() { return absl::UnimplementedError("CreateSnapshot is not implemented in c0"); }
 
 Lsn Engine::last_lsn() const { return wal_->last_lsn(); }
 

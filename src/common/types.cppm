@@ -19,6 +19,7 @@ inline constexpr RowId kMaxRowsPerTable = 1U << 24U;
 enum class MetricType { kL2, kInnerProduct, kCosine };
 enum class DenseIndexKind { kFlat, kHnsw };
 enum class SparseIndexKind { kFlat, kInverted };
+enum class SparseAlgorithm { kAuto, kTermAtATime, kWand };
 
 // Schema 解析 m 和 ef_construction 的 0 值。seed 允许显式指定为 0。
 struct HnswConfig {

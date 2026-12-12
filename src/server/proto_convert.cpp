@@ -414,8 +414,7 @@ void StatsToProto(const TableStats &stats, Lsn last_lsn, v1::GetStatsResponse *p
         } else if (const auto *sparse = std::get_if<SparseIndexKind>(&column.index)) {
             out->set_sparse_index_type(SparseIndexToProto(*sparse));
         }
-        // indexed_rows 取自索引的 Size()：含已 Add 但尚未发布的行，也含已打墓碑
-        // 的行（c0 不从索引中移除墓碑行）。
+        // Size() 包含已加入但尚未发布的行，以及上次重建后留下的墓碑行。
         out->set_indexed_rows(column.indexed_rows);
         out->set_memory_bytes(column.memory_bytes);
     }

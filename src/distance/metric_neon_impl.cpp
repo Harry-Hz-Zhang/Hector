@@ -3,6 +3,7 @@ module;
 #include <arm_neon.h>
 
 #include <cstddef>
+#include <cstdint>
 
 module hector.distance;
 
@@ -55,6 +56,19 @@ float InnerProductNeon(const float *a, const float *b, size_t dim) {
         acc = AccumulateIP(acc, a + i, b + i);
     }
     float sum = vaddvq_f32(acc);
+    for (; i < dim; ++i) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+}
+
+int32_t Int8DotNeon(const int8_t *a, const int8_t *b, size_t dim) {
+    int32x4_t acc = vdupq_n_s32(0);
+    size_t i = 0;
+    for (; i + 16 <= dim; i += 16) {
+        acc = vdotq_s32(acc, vld1q_s8(a + i), vld1q_s8(b + i));
+    }
+    int32_t sum = vaddvq_s32(acc);
     for (; i < dim; ++i) {
         sum += a[i] * b[i];
     }

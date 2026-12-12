@@ -1,5 +1,5 @@
 // 进程内集成测试：真实 Engine（临时数据目录）+ HectorServiceImpl + gRPC
-// 服务端， 客户端通过 127.0.0.1 上系统分配的端口调用。
+// 服务端。客户端走进程内通道或系统分配的回环端口。
 
 #include <gmock/gmock.h>
 #include <grpcpp/grpcpp.h>
@@ -174,6 +174,14 @@ class ServiceIntegrationTest : public ::testing::Test {
         fs::remove_all(dir_);
     }
 
+    void StartInProcess() {
+        grpc::ServerBuilder builder;
+        builder.RegisterService(service_.get());
+        server_ = builder.BuildAndStart();
+        ASSERT_NE(server_, nullptr);
+        stub_ = v1::HectorService::NewStub(server_->InProcessChannel({}));
+    }
+
     // 启动服务端并创建客户端存根；客户端不设消息上限，只有服务端的上限生效。
     void StartWithLimit(int max_message_bytes) {
         auto running = StartServer(*service_, "127.0.0.1:0", max_message_bytes);
@@ -218,12 +226,7 @@ class ServiceIntegrationTest : public ::testing::Test {
 };
 
 TEST_F(ServiceIntegrationTest, HnswTableCreateAndSearch) {
-    // 直接走进程内 gRPC 通道，独立验证协议与引擎之间的索引配置和查询。
-    grpc::ServerBuilder builder;
-    builder.RegisterService(service_.get());
-    server_ = builder.BuildAndStart();
-    ASSERT_NE(server_, nullptr);
-    stub_ = v1::HectorService::NewStub(server_->InProcessChannel({}));
+    ASSERT_NO_FATAL_FAILURE(StartInProcess());
 
     auto schema = DocsSchema();
     schema.mutable_columns(0)->mutable_dense()->set_index_type(v1::DENSE_INDEX_TYPE_HNSW);
@@ -260,6 +263,80 @@ TEST_F(ServiceIntegrationTest, HnswTableCreateAndSearch) {
     v1::SearchResponse response;
     ASSERT_TRUE(Search(request, &response).ok());
     EXPECT_THAT(HitKeys(response), ElementsAre("p7", "p8", "p6"));
+}
+
+TEST_F(ServiceIntegrationTest, SnapshotReturnsPublishedLsn) {
+    ASSERT_NO_FATAL_FAILURE(StartInProcess());
+    ASSERT_TRUE(CreateDocsTable().ok());
+    v1::InsertRequest insert;
+    insert.set_database("db");
+    insert.set_table("docs");
+    AddDocRow(insert, "p0", {1, 0}, {1}, {1}, 2025, "a");
+    v1::InsertResponse inserted;
+    grpc::ClientContext write;
+    ASSERT_TRUE(stub_->Insert(&write, insert, &inserted).ok());
+
+    v1::CreateSnapshotResponse response;
+    grpc::ClientContext snapshot;
+    ASSERT_TRUE(stub_->CreateSnapshot(&snapshot, {}, &response).ok());
+    EXPECT_EQ(response.lsn(), inserted.lsn());
+}
+
+TEST_F(ServiceIntegrationTest, QuantizedHnswAndInvertedRoutes) {
+    ASSERT_NO_FATAL_FAILURE(StartInProcess());
+    auto schema = DocsSchema();
+    auto *dense = schema.mutable_columns(0)->mutable_dense();
+    dense->set_index_type(v1::DENSE_INDEX_TYPE_HNSW);
+    dense->set_int8_quantization(true);
+    schema.mutable_columns(1)->mutable_sparse()->set_index_type(v1::SPARSE_INDEX_TYPE_INVERTED);
+    const auto status = CreateDocsTable(std::move(schema));
+    ASSERT_TRUE(status.ok()) << status.error_message();
+
+    v1::InsertRequest insert;
+    insert.set_database("db");
+    insert.set_table("docs");
+    // 两行量化后相同，精排要用原始向量区分它们。
+    AddDocRow(insert, "a", {1, 0.001F}, {1, 2}, {1, -1}, 2025, "x");
+    AddDocRow(insert, "b", {1, 0.002F}, {1}, {2}, 2025, "x");
+    AddDocRow(insert, "c", {0, 1}, {2}, {3}, 2025, "x");
+    v1::InsertResponse inserted;
+    grpc::ClientContext context;
+    ASSERT_TRUE(stub_->Insert(&context, insert, &inserted).ok());
+
+    v1::SearchRequest request;
+    request.set_top_k(1);
+    auto *route = request.add_routes();
+    *route = DenseRoute({1, 0.002F});
+    for (uint32_t count : {1U, 2U}) {
+        route->set_rerank_candidates(count);
+        v1::SearchResponse result;
+        ASSERT_TRUE(Search(request, &result).ok());
+        EXPECT_THAT(HitKeys(result), ElementsAre(count == 1 ? "a" : "b"));
+    }
+
+    request.set_top_k(2);
+    *route = SparseRoute({1, 2}, {1, 1});
+    for (auto algorithm : {v1::SPARSE_ALGORITHM_TERM_AT_A_TIME, v1::SPARSE_ALGORITHM_WAND}) {
+        route->set_sparse_algorithm(algorithm);
+        v1::SearchResponse hits;
+        ASSERT_TRUE(Search(request, &hits).ok());
+        EXPECT_THAT(HitKeys(hits), ElementsAre("c", "b"));
+    }
+}
+
+TEST_F(ServiceIntegrationTest, InsertRejectsEmptyValue) {
+    ASSERT_NO_FATAL_FAILURE(StartInProcess());
+    ASSERT_TRUE(CreateDocsTable().ok());
+    v1::InsertRequest request;
+    request.set_database("db");
+    request.set_table("docs");
+    AddDocRow(request, "bad", {1, 0}, {1}, {1}, 2025, "a");
+    (*request.mutable_rows(0)->mutable_fields())["emb"].Clear();
+    v1::InsertResponse response;
+    grpc::ClientContext context;
+    const auto status = stub_->Insert(&context, request, &response);
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+    EXPECT_THAT(status.error_message(), HasSubstr(R"(rows[0].fields["emb"]: value is empty)"));
 }
 
 TEST_F(ServiceIntegrationTest, EndToEndDenseSparseHybrid) {
@@ -477,23 +554,6 @@ TEST_F(ServiceIntegrationTest, ErrorCodesReachClient) {
         EXPECT_EQ(stub_->DescribeTable(&context, request, &response).error_code(), grpc::StatusCode::NOT_FOUND);
     }
     {
-        v1::CreateTableRequest request;
-        request.set_database("db");
-        *request.mutable_schema() = DocsSchema();
-        request.mutable_schema()->set_name("hnsw_docs");
-        auto *dense = request.mutable_schema()->mutable_columns(0)->mutable_dense();
-        dense->set_index_type(v1::DENSE_INDEX_TYPE_HNSW);
-        dense->set_int8_quantization(true);
-        v1::CreateTableResponse response;
-        grpc::ClientContext context;
-        EXPECT_EQ(stub_->CreateTable(&context, request, &response).error_code(), grpc::StatusCode::UNIMPLEMENTED);
-    }
-    {
-        v1::CreateSnapshotResponse response;
-        grpc::ClientContext context;
-        EXPECT_EQ(stub_->CreateSnapshot(&context, {}, &response).error_code(), grpc::StatusCode::UNIMPLEMENTED);
-    }
-    {
         v1::GetRequest request;
         request.set_database("db");
         request.set_table("docs");
@@ -513,19 +573,15 @@ TEST_F(ServiceIntegrationTest, ErrorCodesReachClient) {
     }
 
     const std::vector<std::string> warnings = logs.Warnings();
-    ASSERT_EQ(warnings.size(), 6U);
+    ASSERT_EQ(warnings.size(), 4U);
     EXPECT_THAT(warnings[0], HasSubstr("CreateDatabase"));
     EXPECT_THAT(warnings[0], HasSubstr("ALREADY_EXISTS"));
     EXPECT_THAT(warnings[1], HasSubstr("DescribeTable"));
     EXPECT_THAT(warnings[1], HasSubstr("NOT_FOUND"));
-    EXPECT_THAT(warnings[2], HasSubstr("CreateTable"));
-    EXPECT_THAT(warnings[2], HasSubstr("UNIMPLEMENTED"));
-    EXPECT_THAT(warnings[3], HasSubstr("CreateSnapshot"));
-    EXPECT_THAT(warnings[3], HasSubstr("UNIMPLEMENTED"));
-    EXPECT_THAT(warnings[4], HasSubstr("Get"));
-    EXPECT_THAT(warnings[4], HasSubstr("INVALID_ARGUMENT"));
-    EXPECT_THAT(warnings[5], HasSubstr("Insert"));
-    EXPECT_THAT(warnings[5], HasSubstr("INVALID_ARGUMENT"));
+    EXPECT_THAT(warnings[2], HasSubstr("Get"));
+    EXPECT_THAT(warnings[2], HasSubstr("INVALID_ARGUMENT"));
+    EXPECT_THAT(warnings[3], HasSubstr("Insert"));
+    EXPECT_THAT(warnings[3], HasSubstr("INVALID_ARGUMENT"));
     for (const std::string &warning : warnings) {
         EXPECT_THAT(warning, Not(HasSubstr("123.4")));
         EXPECT_THAT(warning, Not(HasSubstr("789.2")));

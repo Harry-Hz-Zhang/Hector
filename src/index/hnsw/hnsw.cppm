@@ -11,6 +11,10 @@ import :api;
 import hector.common;
 import hector.distance;
 
+namespace hector {
+class Int8Codes;
+}
+
 export namespace hector {
 
 struct GraphStats {
@@ -25,7 +29,8 @@ struct GraphStats {
 class HnswIndex final : public VectorIndex {
   public:
     HnswIndex(uint32_t dim, MetricType metric, const HnswConfig &config, const DenseVectorAccessor *accessor,
-              DistanceKernel kernel = DistanceKernel::kNeon);
+              DistanceKernel kernel = DistanceKernel::kNeon, bool int8_quantization = false);
+    ~HnswIndex() override;
     // 仅对空图调用。行号互异且已写入列，threads 为正数。
     void Build(std::span<const RowId> ids, uint32_t threads);
     void Add(RowId id) override;
@@ -56,7 +61,8 @@ class HnswIndex final : public VectorIndex {
     std::span<RowId> Slots(RowId id, int layer);
     std::span<const RowId> Neighbors(RowId id, int layer) const;
     Hit Score(std::span<const float> query, RowId id) const;
-    std::vector<Hit> SearchLayer(std::span<const float> query, std::span<const Hit> entries, int layer, uint32_t ef, const RowFilter &filter,
+    template <class ScoreFn>
+    std::vector<Hit> SearchLayer(const ScoreFn &score, std::span<const Hit> entries, int layer, uint32_t ef, const RowFilter &filter,
                                  VisitedList &visited, BuildLocks *locks = nullptr) const;
     std::vector<RowId> Select(std::span<const Hit> sorted, uint32_t limit) const;
     void LinkBack(RowId from, RowId to, int layer);
@@ -69,6 +75,7 @@ class HnswIndex final : public VectorIndex {
     DistanceFn distance_;
     uint64_t mixed_seed_;
     double level_scale_;
+    std::unique_ptr<Int8Codes> codes_;
     mutable std::shared_mutex mu_;
     std::vector<int8_t> level_;
     std::vector<RowId> links0_;

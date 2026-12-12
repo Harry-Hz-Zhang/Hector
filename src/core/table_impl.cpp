@@ -217,6 +217,8 @@ struct PreparedRoute {
     decltype(SearchRoute::query) query;
     uint32_t limit;
     SearchParams params;
+    SparseAlgorithm algorithm;
+    std::shared_ptr<VectorIndex> dense_index{};
 };
 
 absl::Status PrepareDenseQuery(size_t route, const DenseColumnSpec &spec, std::vector<float> &query) {
@@ -273,7 +275,11 @@ absl::StatusOr<PreparedRoute> PrepareRoute(const Schema &schema, size_t i, const
         return RouteError(i, absl::StrCat("unknown column \"", route.column, "\""));
     }
     const ColumnDef &def = schema.columns()[*column];
-    PreparedRoute prepared{.column = *column, .query = route.query, .limit = top_k, .params = {}};
+    PreparedRoute prepared{.column = *column,
+                           .query = route.query,
+                           .limit = top_k,
+                           .params = {.rerank_candidates = route.rerank_candidates},
+                           .algorithm = route.sparse_algorithm};
     if (request.routes.size() > 1) {
         prepared.limit = route.candidate_limit == 0 ? std::max(kDefaultCandidateLimit, top_k) : route.candidate_limit;
     }
@@ -391,6 +397,16 @@ absl::StatusOr<PreparedBatch> Table::PrepareInsert(std::vector<RowInput> rows, b
     return batch;
 }
 
+void Table::IndexRow(RowId id) {
+    for (ColumnSlot &slot : columns_) {
+        if (slot.dense_index) {
+            slot.dense_index->Add(id);
+        } else if (slot.sparse_index) {
+            slot.sparse_index->Add(id);
+        }
+    }
+}
+
 void Table::ApplyInsert(std::span<RowInput> rows) {
     const RowId start = written_rows();
     const auto &defs = schema_.columns();
@@ -412,13 +428,7 @@ void Table::ApplyInsert(std::span<RowInput> rows) {
     // 先写完本批所有列，索引即可通过访问器读取新行。
     const RowId end = written_rows();
     for (RowId id = start; id < end; ++id) {
-        for (ColumnSlot &slot : columns_) {
-            if (slot.dense_index) {
-                slot.dense_index->Add(id);
-            } else if (slot.sparse_index) {
-                slot.sparse_index->Add(id);
-            }
-        }
+        IndexRow(id);
     }
     std::unique_lock lock(pk_mu_);
     for (RowId id = start; id < end; ++id) {
@@ -555,6 +565,13 @@ absl::StatusOr<SearchResult> Table::Search(const SearchRequest &request) const {
     }
     const RowFilter filter(published, &tombstones_, allow.has_value() ? &*allow : nullptr);
 
+    // 同一请求的所有路使用同一代图。
+    {
+        std::shared_lock lock(index_mu_);
+        for (auto &route : routes) {
+            route.dense_index = columns_[route.column].dense_index;
+        }
+    }
     // 单路取 top_k；多路各取实际 candidate_limit。
     const bool single = routes.size() == 1;
     std::vector<std::vector<Hit>> lists;
@@ -562,10 +579,10 @@ absl::StatusOr<SearchResult> Table::Search(const SearchRequest &request) const {
     for (const PreparedRoute &route : routes) {
         const ColumnSlot &slot = columns_[route.column];
         if (const auto *query = std::get_if<std::vector<float>>(&route.query)) {
-            lists.push_back(slot.dense_index->Search(*query, route.limit, route.params, filter));
+            lists.push_back(route.dense_index->Search(*query, route.limit, route.params, filter));
         } else {
             const SparseVector &sparse = std::get<SparseVector>(route.query);
-            lists.push_back(slot.sparse_index->Search({sparse.indices, sparse.values}, route.limit, filter));
+            lists.push_back(slot.sparse_index->Search({sparse.indices, sparse.values}, route.limit, filter, route.algorithm));
         }
     }
 
@@ -609,6 +626,7 @@ TableStats Table::Stats() const {
     stats.live_rows = published - deleted;
     const std::vector<ColumnDef> &defs = schema_.columns();
     stats.columns.reserve(defs.size());
+    std::shared_lock lock(index_mu_);
     for (size_t c = 0; c < defs.size(); ++c) {
         const ColumnSlot &slot = columns_[c];
         ColumnStatsRow row{.name = defs[c].name, .index = std::monostate{}, .indexed_rows = 0, .memory_bytes = 0};

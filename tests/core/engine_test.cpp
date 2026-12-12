@@ -4,8 +4,11 @@ module;
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -252,7 +255,7 @@ TEST_F(EngineTest, FailedValidationAppendsNothing) {
     ASSERT_TRUE(none.ok()) << none.status();
     EXPECT_EQ(none->affected, 0U);
     EXPECT_EQ(none->lsn, 0U);
-    EXPECT_EQ(engine_->CreateTable("db", DocsSchema("h", DenseIndexKind::kHnsw, /*int8=*/true)).code(), absl::StatusCode::kUnimplemented);
+    EXPECT_EQ(engine_->CreateTable("db", DocsSchema("docs", DenseIndexKind::kHnsw, true)).code(), absl::StatusCode::kAlreadyExists);
     auto tables = engine_->ListTables("db");
     ASSERT_TRUE(tables.ok());
     EXPECT_THAT(*tables, ElementsAre("docs"));
@@ -312,7 +315,73 @@ TEST_F(EngineTest, CatalogChangesOnlyAfterSync) {
     EXPECT_TRUE(engine_->GetTable("db", "docs").ok());
 }
 
-TEST_F(EngineTest, CreateSnapshotIsUnimplemented) { EXPECT_EQ(engine_->CreateSnapshot().status().code(), absl::StatusCode::kUnimplemented); }
+TEST_F(EngineTest, ConcurrentSearchDuringSnapshotRebuild) {
+    ASSERT_TRUE(engine_->CreateDatabase("db").ok());
+    ASSERT_TRUE(engine_->CreateTable("db", DocsSchema("docs", DenseIndexKind::kHnsw, true)).ok());
+    std::vector<RowInput> rows;
+    std::vector<std::string> deleted;
+    rows.reserve(128);
+    for (int i = 0; i < 128; ++i) {
+        rows.push_back(Row(std::to_string(i)));
+        if (i < 40) {
+            deleted.push_back(rows.back().primary_key);
+        }
+    }
+    ASSERT_TRUE(engine_->Insert("db", "docs", std::move(rows)).ok());
+    ASSERT_TRUE(engine_->Delete("db", "docs", std::move(deleted)).ok());
+    const auto table = *engine_->GetTable("db", "docs");
+    auto request = DenseQuery({1, 0}, 4);
+    request.routes.push_back(request.routes.front());
+    std::promise<void> reading;
+    std::atomic<bool> done{false};
+    std::thread reader([&] {
+        reading.set_value();
+        do {
+            const auto result = table->Search(request);
+            ASSERT_TRUE(result.ok()) << result.status();
+            ASSERT_EQ(result->rows.size(), 4U);
+            const auto indexed = table->Stats().columns[0].indexed_rows;
+            EXPECT_TRUE(indexed == 128 || indexed == 88);
+        } while (!done.load());
+    });
+    reading.get_future().wait();
+    const auto saved = engine_->CreateSnapshot();
+    done.store(true);
+    reader.join();
+    ASSERT_TRUE(saved.ok()) << saved.status();
+    EXPECT_EQ(table->Stats().columns[0].indexed_rows, 88U);
+}
+
+TEST_F(EngineTest, ConcurrentSnapshotAllowsReadsAndSerializesWrites) {
+    const auto table = CreateDocs();
+    ASSERT_TRUE(engine_->Insert("db", "docs", {Row("first")}).ok());
+    const auto base = engine_->last_lsn();
+    std::promise<void> saving;
+    std::promise<void> resume;
+    wal_->set_on_snapshot([&](Lsn) {
+        saving.set_value();
+        resume.get_future().wait();
+    });
+    auto snapshot = std::async(std::launch::async, [&] { return engine_->CreateSnapshot(); });
+    saving.get_future().wait();
+    std::promise<void> started;
+    auto write = std::async(std::launch::async, [&] {
+        started.set_value();
+        return engine_->Insert("db", "docs", {Row("second")});
+    });
+    started.get_future().wait();
+    EXPECT_EQ(write.wait_for(std::chrono::milliseconds(10)), std::future_status::timeout);
+    EXPECT_TRUE(engine_->GetTable("db", "docs").ok());
+    EXPECT_EQ(table->Stats().live_rows, 1U);
+    resume.set_value();
+    auto saved = snapshot.get();
+    ASSERT_TRUE(saved.ok()) << saved.status();
+    EXPECT_EQ(*saved, base);
+    auto written = write.get();
+    ASSERT_TRUE(written.ok()) << written.status();
+    EXPECT_EQ(written->lsn, base + 1);
+    EXPECT_EQ(table->Stats().live_rows, 2U);
+}
 
 TEST_F(EngineTest, ConcurrentWritersAreSerialized) {
     std::shared_ptr<const Table> table = CreateDocs();

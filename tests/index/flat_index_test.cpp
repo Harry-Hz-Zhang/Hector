@@ -307,5 +307,37 @@ TEST(FlatIndexTest, ConcurrentSearchAndAdd) {
     EXPECT_EQ(index.Size(), static_cast<size_t>(kInitial + kAdded));
 }
 
+TEST(FlatIndexTest, Int8ReranksOnlyVisibleCandidates) {
+    // 1 和 3 的量化码相同，精排后 3 的原向量更接近查询。
+    FakeDenseAccessor data(2, {{0, 0}, {127, 0.375F}, {0, 0}, {127, 0}, {0, 0}, {127, 0.125F}, {0, 0}, {0, 0}});
+    const std::array query{127.F, 0.F};
+    ConcurrentBitmap deleted(8);
+    deleted.Set(5);
+    const RowFilter filter(8, &deleted, nullptr);
+    for (auto kernel : kKernels) {
+        FlatIndex index(2, MetricType::kL2, &data, kernel, true);
+        for (RowId id : {7U, 5U, 3U, 1U}) {
+            index.Add(id);
+        }
+        ExpectHits(index.Search(query, 1, {64, 1}, filter), {{1, 0.140625F}});
+        data.ResetCounts();
+        ExpectHits(index.Search(query, 1, {}, filter), {{3, 0.F}});
+        for (RowId id = 0; id < data.size(); ++id) {
+            EXPECT_EQ(data.get_count(id), id == 1 || id == 3 ? 1 : 0);
+        }
+        ExpectHits(index.Search(query, 2, {64, 1}, filter), {{3, 0.F}, {1, 0.140625F}});
+        ExpectHits(index.Search(query, 3, {64, 10}, filter), {{3, 0.F}, {1, 0.140625F}, {7, 16129.F}});
+    }
+}
+
+TEST(FlatIndexTest, Int8InnerProductUsesOriginalDistances) {
+    FakeDenseAccessor data(2, {{0, 0}, {3.125F, -4}, {1, 0}, {-2, 3}});
+    FlatIndex index(2, MetricType::kInnerProduct, &data, DistanceKernel::kNeon, true);
+    AddAll(index, data.size());
+    const auto all = RowFilter::AllowAll(data.size());
+    ExpectHits(index.Search(std::array{1.F, -1.F}, 4, {}, all), {{1, -7.125F}, {2, -1}, {0, 0}, {3, 5}});
+    ExpectHits(index.Search(std::array{0.F, 0.F}, 2, {}, all), {{0, 0}, {1, 0}});
+}
+
 } // namespace
 } // namespace hector

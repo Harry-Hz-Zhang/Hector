@@ -1,10 +1,7 @@
 module;
 
-#include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -13,39 +10,10 @@ module;
 
 module hector.index;
 import hector.common;
+import :top_k;
 
 namespace hector {
 namespace {
-
-// 同 FlatIndex：NaN 不满足 HitLess 的严格弱序，按 +inf 处理，排在最后。
-float SanitizeDistance(float d) { return std::isnan(d) ? std::numeric_limits<float>::infinity() : d; }
-
-// 保留按 HitLess 最好的 k 条；堆顶是当前保留的最差一条。
-class TopK {
-  public:
-    TopK(uint32_t k, size_t candidates) : k_(k) { heap_.reserve(std::min<size_t>(k, candidates)); }
-
-    void Push(const Hit &hit) {
-        if (heap_.size() < k_) {
-            heap_.push_back(hit);
-            std::push_heap(heap_.begin(), heap_.end(), HitLess);
-        } else if (HitLess(hit, heap_.front())) {
-            std::pop_heap(heap_.begin(), heap_.end(), HitLess);
-            heap_.back() = hit;
-            std::push_heap(heap_.begin(), heap_.end(), HitLess);
-        }
-    }
-
-    // 按 HitLess 升序返回。
-    std::vector<Hit> Take() && {
-        std::sort_heap(heap_.begin(), heap_.end(), HitLess);
-        return std::move(heap_);
-    }
-
-  private:
-    size_t k_;
-    std::vector<Hit> heap_;
-};
 
 // 两个 indices 严格升序的稀疏向量做归并。没有共享位置时返回 nullopt，
 // 否则返回内积。
@@ -81,7 +49,7 @@ void FlatSparseIndex::Add(RowId row_id) {
     row_ids_.push_back(row_id);
 }
 
-std::vector<Hit> FlatSparseIndex::Search(SparseVectorView query, uint32_t top_k, const RowFilter &filter) const {
+std::vector<Hit> FlatSparseIndex::Search(SparseVectorView query, uint32_t top_k, const RowFilter &filter, SparseAlgorithm) const {
     std::shared_lock lock(mu_);
     TopK top(top_k, row_ids_.size());
     for (const RowId id : row_ids_) {

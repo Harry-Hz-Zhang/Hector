@@ -20,6 +20,7 @@ module;
 
 module hector.core;
 import hector.common;
+import hector.storage;
 
 namespace hector {
 namespace {
@@ -396,12 +397,31 @@ TEST_F(TableWriteTest, PrepareRejectsBatchBeyondRowCapacity) {
     EXPECT_EQ(table.Stats().live_rows, 3U);
 }
 
-TEST_F(TableWriteTest, CreateTableWithUnimplementedIndexFails) {
-    EXPECT_EQ(Table::Create(DocsSchema(DenseIndexKind::kHnsw, SparseIndexKind::kFlat, /*int8=*/true)).status().code(),
-              absl::StatusCode::kUnimplemented);
-    EXPECT_EQ(Table::Create(DocsSchema(DenseIndexKind::kFlat, SparseIndexKind::kInverted)).status().code(), absl::StatusCode::kUnimplemented);
-    EXPECT_EQ(Table::Create(DocsSchema(DenseIndexKind::kFlat, SparseIndexKind::kFlat, /*int8=*/true)).status().code(),
-              absl::StatusCode::kUnimplemented);
+TEST_F(TableWriteTest, SnapshotPreservesCapacityAndRowIds) {
+    auto source = Table::Create(DocsSchema(), {.max_rows = 4});
+    ASSERT_TRUE(source.ok());
+    ASSERT_TRUE(Write(**source, {Row("a"), Row("b"), Row("c")}).ok());
+    ASSERT_TRUE(Delete(**source, {"b"}).ok());
+    StringByteWriter writer;
+    ASSERT_TRUE((*source)->Save(writer).ok());
+    StringByteReader reader(writer.data());
+    auto restored = Table::Load(reader);
+    ASSERT_TRUE(restored.ok()) << restored.status();
+    ASSERT_TRUE(Write(**restored, {Row("d")}).ok());
+    const std::vector<std::string> keys{"a", "b", "c", "d"};
+    auto ids = (*restored)->PrepareDelete(keys);
+    ASSERT_TRUE(ids.ok());
+    EXPECT_THAT(*ids, ElementsAre(0, 2, 3));
+    EXPECT_EQ(Write(**restored, {Row("e")}).code(), absl::StatusCode::kResourceExhausted);
+}
+
+TEST_F(TableWriteTest, WritesQuantizedAndInvertedColumns) {
+    for (const auto kind : {DenseIndexKind::kFlat, DenseIndexKind::kHnsw}) {
+        auto table = Table::Create(DocsSchema(kind, SparseIndexKind::kInverted, true));
+        ASSERT_TRUE(table.ok()) << table.status();
+        EXPECT_TRUE(Write(**table, {Row("a")}).ok());
+        EXPECT_EQ((*table)->Stats().live_rows, 1U);
+    }
 }
 
 } // namespace

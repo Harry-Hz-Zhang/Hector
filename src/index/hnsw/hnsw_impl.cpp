@@ -18,6 +18,7 @@ module hector.index;
 import hector.common;
 import hector.distance;
 import :top_k;
+import :int8;
 
 namespace hector {
 namespace {
@@ -29,9 +30,13 @@ uint64_t SplitMix64(uint64_t value) {
 }
 } // namespace
 
-HnswIndex::HnswIndex(uint32_t dim, MetricType metric, const HnswConfig &config, const DenseVectorAccessor *accessor, DistanceKernel kernel)
+HnswIndex::HnswIndex(uint32_t dim, MetricType metric, const HnswConfig &config, const DenseVectorAccessor *accessor, DistanceKernel kernel,
+                     bool int8_quantization)
     : dim_(dim), config_(config), accessor_(accessor), metric_(metric), kernel_(kernel), distance_(GetDistanceFn(metric, kernel)),
-      mixed_seed_(SplitMix64(config.seed)), level_scale_(1.0 / std::log(config.m)) {}
+      mixed_seed_(SplitMix64(config.seed)), level_scale_(1.0 / std::log(config.m)),
+      codes_(int8_quantization ? std::make_unique<Int8Codes>(dim, metric, kernel) : nullptr) {}
+
+HnswIndex::~HnswIndex() = default;
 
 int HnswIndex::SampleLevel(RowId id) const {
     const auto bits = SplitMix64(mixed_seed_ ^ id) >> 11U;
@@ -86,7 +91,8 @@ Hit HnswIndex::Score(std::span<const float> query, RowId id) const {
     return {id, SanitizeDistance(distance_(query.data(), accessor_->Get(id).data(), dim_))};
 }
 
-std::vector<Hit> HnswIndex::SearchLayer(std::span<const float> query, std::span<const Hit> entries, int layer, uint32_t ef, const RowFilter &filter,
+template <class ScoreFn>
+std::vector<Hit> HnswIndex::SearchLayer(const ScoreFn &score, std::span<const Hit> entries, int layer, uint32_t ef, const RowFilter &filter,
                                         VisitedList &visited, BuildLocks *locks) const {
     visited.Begin(level_.size());
     auto farther = [](const Hit &a, const Hit &b) { return HitLess(b, a); };
@@ -111,7 +117,7 @@ std::vector<Hit> HnswIndex::SearchLayer(std::span<const float> query, std::span<
         candidates.pop();
         for (RowId neighbor : ReadNeighbors(current, layer, locks, snapshot)) {
             if (visited.Mark(neighbor)) {
-                offer(Score(query, neighbor));
+                offer(score(neighbor));
             }
         }
     }
@@ -161,6 +167,9 @@ void HnswIndex::Allocate(size_t rows) {
 }
 
 void HnswIndex::Prepare(RowId id) {
+    if (codes_) {
+        codes_->Add(id, accessor_->Get(id));
+    }
     const int height = SampleLevel(id);
     level_[id] = static_cast<int8_t>(height);
     upper_[id].resize(static_cast<size_t>(height) * (1 + Limit(1)));
@@ -227,7 +236,8 @@ void HnswIndex::Connect(RowId id, VisitedList &visited, BuildLocks *locks) {
     if (highest >= 0) {
         const auto query = accessor_->Get(id);
         const auto all = RowFilter::AllowAll(accessor_->size());
-        std::vector<Hit> entries{Score(query, entry)};
+        const auto score = [&](RowId other) { return Score(query, other); };
+        std::vector<Hit> entries{score(entry)};
         const int top = std::min(height, highest);
         std::vector<std::vector<RowId>> forward;
         if (locks) {
@@ -236,7 +246,7 @@ void HnswIndex::Connect(RowId id, VisitedList &visited, BuildLocks *locks) {
         // 先写好所有层，再允许其他线程从任意一条回边发现新行。
         for (int layer = highest; layer >= 0; --layer) {
             const bool connect = layer <= height;
-            entries = SearchLayer(query, entries, layer, connect ? config_.ef_construction : 1, all, visited, locks);
+            entries = SearchLayer(score, entries, layer, connect ? config_.ef_construction : 1, all, visited, locks);
             if (connect) {
                 auto selected = Select(entries, config_.m);
                 auto slots = Slots(id, layer);
@@ -268,7 +278,8 @@ std::vector<Hit> HnswIndex::Search(std::span<const float> query, uint32_t top_k,
     if (max_level_ < 0) {
         return {};
     }
-    const auto ef = std::max(top_k, params.ef_search);
+    const auto candidates = codes_ ? RerankCount(top_k, params.rerank_candidates) : top_k;
+    const auto ef = std::max(candidates, params.ef_search);
     // 可见行不足 ef 时图搜索无法填满堆，直接对这些行精确打分。
     if (const auto visible = filter.VisibleBelow(ef)) {
         TopK best(top_k, visible->size());
@@ -280,14 +291,21 @@ std::vector<Hit> HnswIndex::Search(std::span<const float> query, uint32_t top_k,
         return std::move(best).Take();
     }
     thread_local VisitedList visited;
-    const auto all = RowFilter::AllowAll(accessor_->size());
-    std::vector<Hit> entries{Score(query, entry_)};
-    for (int layer = max_level_; layer > 0; --layer) {
-        entries = SearchLayer(query, entries, layer, 1, all, visited);
+    const auto search = [&](const auto &score) {
+        const auto all = RowFilter::AllowAll(accessor_->size());
+        std::vector<Hit> entries{score(entry_)};
+        for (int layer = max_level_; layer > 0; --layer) {
+            entries = SearchLayer(score, entries, layer, 1, all, visited);
+        }
+        auto hits = SearchLayer(score, entries, 0, ef, filter, visited);
+        hits.resize(std::min<size_t>(hits.size(), candidates));
+        return hits;
+    };
+    const auto exact = [&](RowId id) { return Score(query, id); };
+    if (!codes_) {
+        return search(exact);
     }
-    auto hits = SearchLayer(query, entries, 0, ef, filter, visited);
-    hits.resize(std::min<size_t>(hits.size(), top_k));
-    return hits;
+    return Rerank(search(codes_->Scorer(query)), top_k, exact);
 }
 
 size_t HnswIndex::Size() const {
@@ -306,7 +324,7 @@ size_t HnswIndex::MemoryBytes() const {
     for (const auto &links : upper_) {
         bytes += links.capacity() * sizeof(RowId);
     }
-    return bytes;
+    return bytes + (codes_ ? codes_->MemoryBytes() : 0);
 }
 
 size_t HnswIndex::DeletedNodes(const ConcurrentBitmap &tombstones) const {
@@ -331,7 +349,7 @@ std::unique_ptr<HnswIndex> HnswIndex::RebuildLive(RowId published, const Concurr
             }
         }
     }
-    auto fresh = std::make_unique<HnswIndex>(dim_, metric_, config_, accessor_, kernel_);
+    auto fresh = std::make_unique<HnswIndex>(dim_, metric_, config_, accessor_, kernel_, codes_ != nullptr);
     fresh->Build(live, threads);
     return fresh;
 }

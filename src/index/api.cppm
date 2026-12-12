@@ -16,6 +16,7 @@ struct SearchParams {
     // HNSW 使用；Table 只负责把请求中的 0 换成 64，由索引自己取
     // max(ef_search, top_k)。
     uint32_t ef_search = 64;
+    uint32_t rerank_candidates = 0;
 };
 
 // 稠密向量索引。实现必须线程安全：Search 可以与 Search、Add 并发。
@@ -38,7 +39,8 @@ class SparseIndex {
 
     virtual void Add(RowId row_id) = 0;
     // 按内积打分，distance 为 -内积；只返回与查询至少共享一个位置的行。
-    virtual std::vector<Hit> Search(SparseVectorView query, uint32_t top_k, const RowFilter &filter) const = 0;
+    virtual std::vector<Hit> Search(SparseVectorView query, uint32_t top_k, const RowFilter &filter,
+                                    SparseAlgorithm algorithm = SparseAlgorithm::kAuto) const = 0;
     virtual size_t Size() const = 0;
     virtual size_t MemoryBytes() const = 0;
 };
@@ -53,9 +55,7 @@ struct DenseIndexConfig {
 };
 
 // 访问器不归索引所有：调用方保证它比索引活得久。
-// 支持 Flat 和 HNSW。int8_quantization=true 返回 Unimplemented，消息含 c6。
 absl::StatusOr<std::unique_ptr<VectorIndex>> MakeVectorIndex(const DenseIndexConfig &config, const DenseVectorAccessor *accessor);
-// c0：kInverted 返回 Unimplemented，消息含 c7。
 absl::StatusOr<std::unique_ptr<SparseIndex>> MakeSparseIndex(SparseIndexKind kind, const SparseVectorAccessor *accessor);
 
 } // namespace hector

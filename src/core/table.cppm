@@ -41,7 +41,7 @@ struct PreparedBatch {
 // Schema 中一列的存储与索引；按列类别只有对应的成员非空。
 struct ColumnSlot {
     std::unique_ptr<DenseColumn> dense;
-    std::unique_ptr<VectorIndex> dense_index;
+    std::shared_ptr<VectorIndex> dense_index;
     std::unique_ptr<SparseColumn> sparse;
     std::unique_ptr<SparseIndex> sparse_index;
     std::unique_ptr<ScalarColumn> scalar;
@@ -52,11 +52,12 @@ struct ColumnSlot {
 // 读操作（Get、Search、Stats）可与写者和其他读者并发。
 class Table {
   public:
-    // 为每个向量列调用工厂创建索引；工厂返回的错误（如 INVERTED、int8
-    // 的 Unimplemented）原样返回。
     static absl::StatusOr<std::unique_ptr<Table>> Create(Schema schema, const TableOptions &options = {});
 
     const Schema &schema() const;
+    absl::Status Save(ByteWriter &out) const;
+    static absl::StatusOr<std::unique_ptr<Table>> Load(ByteReader &in);
+    void RebuildDeleted();
 
     // 以下三组写操作只能由同一时刻的单个写者调用（由 Engine 的写互斥锁保证）。
 
@@ -99,6 +100,10 @@ class Table {
     // 已写入行数（含未发布行），只由写者调用。
     RowId written_rows() const;
 
+    void IndexRow(RowId id);
+
+    // 只保护图指针的复制与替换。查询持有自己的引用，建图与检索都在锁外。
+    mutable std::shared_mutex index_mu_;
     const Schema schema_;
     const RowId max_rows_;
     std::vector<ColumnSlot> columns_;

@@ -2,6 +2,7 @@ module;
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <shared_mutex>
 #include <span>
 #include <vector>
@@ -9,21 +10,28 @@ module;
 export module hector.index;
 export import :api;
 export import :hnsw;
+export import :inverted;
 import hector.common;
 import hector.distance;
 
+namespace hector {
+class Int8Codes;
+}
+
 export namespace hector {
 
-// 暴力检索的稠密索引：只保存已加入的 row id，向量通过访问器读取。
+// 逐行扫描稠密索引。原向量通过访问器读取，开启量化后另存逐行码。
 // 读写由 std::shared_mutex 保护：Search 持读锁，Add 持写锁。
 class FlatIndex final : public VectorIndex {
   public:
     // 调用方保证 accessor 比索引活得久。
     // kernel 供测试与基准选择距离写法，生产调用使用默认的 NEON。
-    FlatIndex(uint32_t dim, MetricType metric, const DenseVectorAccessor *accessor, DistanceKernel kernel = DistanceKernel::kNeon);
+    FlatIndex(uint32_t dim, MetricType metric, const DenseVectorAccessor *accessor, DistanceKernel kernel = DistanceKernel::kNeon,
+              bool int8_quantization = false);
+    ~FlatIndex() override;
 
     void Add(RowId row_id) override;
-    // Flat 是精确检索，忽略 params。NaN 距离按 +inf 处理。
+    // 默认精确检索，量化时按候选数精排。NaN 距离按 +inf 处理。
     std::vector<Hit> Search(std::span<const float> query, uint32_t top_k, const SearchParams &params, const RowFilter &filter) const override;
     size_t Size() const override;
     size_t MemoryBytes() const override;
@@ -36,6 +44,7 @@ class FlatIndex final : public VectorIndex {
     DistanceFn distance_;
     const DenseVectorAccessor *accessor_;
 
+    std::unique_ptr<Int8Codes> codes_;
     mutable std::shared_mutex mu_;
     std::vector<RowId> row_ids_; // 加入顺序
 };
@@ -49,7 +58,8 @@ class FlatSparseIndex final : public SparseIndex {
     explicit FlatSparseIndex(const SparseVectorAccessor *accessor);
 
     void Add(RowId row_id) override;
-    std::vector<Hit> Search(SparseVectorView query, uint32_t top_k, const RowFilter &filter) const override;
+    std::vector<Hit> Search(SparseVectorView query, uint32_t top_k, const RowFilter &filter,
+                            SparseAlgorithm algorithm = SparseAlgorithm::kAuto) const override;
     size_t Size() const override;
     size_t MemoryBytes() const override;
 

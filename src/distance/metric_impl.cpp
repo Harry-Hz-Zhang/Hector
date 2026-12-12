@@ -1,7 +1,9 @@
 module;
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 module hector.distance;
@@ -63,6 +65,38 @@ DistanceFn GetDistanceFn(MetricType m, DistanceKernel kernel) {
 }
 
 DistanceFn GetDistanceFn(MetricType m) { return GetDistanceFn(m, DistanceKernel::kNeon); }
+
+Int8Params QuantizeInt8(std::span<const float> row, std::span<int8_t> code) {
+    float peak = 0;
+    for (float x : row) {
+        peak = std::max(peak, std::abs(x));
+    }
+    if (peak == 0) {
+        std::fill(code.begin(), code.end(), 0);
+        return {0, 0};
+    }
+
+    const double scale = static_cast<double>(peak) / 127;
+    int32_t norm = 0;
+    for (size_t i = 0; i < row.size(); ++i) {
+        code[i] = static_cast<int8_t>(std::round(static_cast<double>(row[i]) / scale));
+        norm += code[i] * code[i];
+    }
+    return {scale, norm * scale * scale};
+}
+
+int32_t Int8DotScalar(const int8_t *a, const int8_t *b, size_t dim) {
+    int32_t sum = 0;
+    for (size_t i = 0; i < dim; ++i) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+}
+
+float Int8Distance(MetricType metric, const Int8Params &a, const Int8Params &b, int32_t dot) {
+    const double product = dot * a.scale * b.scale;
+    return static_cast<float>(metric == MetricType::kL2 ? a.norm_squared + b.norm_squared - 2 * product : -product);
+}
 
 void NormalizeInPlace(std::span<float> v) {
     // 用 double 累加：有限 float 的平方和不会溢出 double（4096 维时约 1e80）。

@@ -90,7 +90,7 @@ message ColumnStats {
   string name = 1;
   oneof index { DenseIndexType dense_index_type = 2; SparseIndexType sparse_index_type = 3; }   // 普通列两者都不设
   uint64 indexed_rows = 4;
-  uint64 memory_bytes = 5;   // 原始数据加索引派生结构的估算字节数；c6 用它核对「内存增加约 25%」
+  uint64 memory_bytes = 5;   // 原始数据加索引派生结构的估算字节数
 }
 
 // ---------------------------------------------------------------------------
@@ -109,13 +109,13 @@ message Filter { repeated Condition conditions = 1; }                           
 
 enum FusionMethod { FUSION_METHOD_UNSPECIFIED = 0; FUSION_METHOD_RRF = 1; }
 message FusionSpec { FusionMethod method = 1; uint32 rrf_k = 2; }
-enum SparseAlgorithm { SPARSE_ALGORITHM_UNSPECIFIED = 0; SPARSE_ALGORITHM_TERM_AT_A_TIME = 1; SPARSE_ALGORITHM_WAND = 2; }   // c7 使用
+enum SparseAlgorithm { SPARSE_ALGORITHM_UNSPECIFIED = 0; SPARSE_ALGORITHM_TERM_AT_A_TIME = 1; SPARSE_ALGORITHM_WAND = 2; }
 message SearchRoute {
   string column = 1;
   oneof query { DenseVector dense = 2; SparseVector sparse = 3; }
   uint32 candidate_limit = 4;      // 0 表示默认
   uint32 ef_search = 5;            // 稠密路；0 表示默认 64（D32）
-  uint32 rerank_candidates = 6;    // 稠密路且开启 int8 时生效；0 表示自动（c6 决定自动规则）
+  uint32 rerank_candidates = 6;    // 稠密路且开启 int8 时生效；0 表示本路返回条数的两倍
   SparseAlgorithm sparse_algorithm = 7;   // 稀疏路；UNSPECIFIED 表示由索引自行选择
 }
 message SearchRequest { string database = 1; string table = 2; uint32 top_k = 3; repeated SearchRoute routes = 4; Filter filter = 5; FusionSpec fusion = 6; repeated string output_columns = 7; }

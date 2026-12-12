@@ -76,8 +76,7 @@ class Engine {
     // 字典序。
     std::vector<std::string> ListDatabases() const;
 
-    // 表名取 schema.table_name()；重名返回 AlreadyExists；INVERTED、int8
-    // 返回 Unimplemented（由 Table::Create 的索引工厂拒绝）。
+    // 表名取 schema.table_name()，重名返回 AlreadyExists。
     absl::Status CreateTable(std::string_view database, Schema schema);
     absl::Status DropTable(std::string_view database, std::string_view table);
     // 字典序。
@@ -91,7 +90,7 @@ class Engine {
     // affected 为实际删除的行数；一行都没删时不写 WAL，返回 {0, 0}。
     absl::StatusOr<WriteResult> Delete(std::string_view database, std::string_view table, std::vector<std::string> primary_keys);
 
-    // c0 返回 Unimplemented。
+    // 固定当前 LSN，持久化快照后按需重建含墓碑的图。
     absl::StatusOr<Lsn> CreateSnapshot();
 
     // 最后一条已分配的 LSN（Wal::last_lsn）。
@@ -105,6 +104,8 @@ class Engine {
     // 构造引擎并回放 WAL，恢复失败时由析构函数释放锁文件。
     static absl::StatusOr<std::unique_ptr<Engine>> Start(std::unique_ptr<Wal> wal, int lock_fd);
     absl::Status Recover();
+    absl::Status SaveCatalog(ByteWriter &out) const;
+    absl::Status LoadCatalog(ByteReader &in);
     // 解码一条记录并走与在线写入相同的 Do*（replay_lsn 为该记录的 LSN）。
     absl::Status ReplayRecord(const WalRecord &record);
 

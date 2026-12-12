@@ -6,6 +6,7 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -138,7 +139,6 @@ TEST_F(EngineReplayTest, RestartRestoresState) {
         ASSERT_TRUE(engine->Delete("db", "docs", {"b"}).ok());
         ASSERT_TRUE(engine->CreateTable("db", DocsSchema("tmp")).ok());
         ASSERT_TRUE(engine->DropTable("db", "tmp").ok());
-        EXPECT_EQ(engine->CreateSnapshot().status().code(), absl::StatusCode::kUnimplemented);
         lsn_before = engine->last_lsn();
         EXPECT_EQ(lsn_before, 7U);
     }
@@ -169,6 +169,95 @@ TEST_F(EngineReplayTest, RestartRestoresState) {
     auto more = engine->Insert("db", "docs", Rows({Row("d", RandomVector(rng))}));
     ASSERT_TRUE(more.ok()) << more.status();
     EXPECT_EQ(more->lsn, lsn_before + 1);
+}
+
+TEST_F(EngineReplayTest, SnapshotRestoresLiveIndexesAndReplaysOnlyTail) {
+    auto engine = MustOpen();
+    ASSERT_TRUE(engine->CreateDatabase("db").ok());
+    ASSERT_TRUE(engine->CreateDatabase("empty").ok());
+    auto schema =
+        Schema::Create("docs", {ColumnDef{"emb", DenseColumnSpec{kDim, MetricType::kCosine, DenseIndexKind::kHnsw, {}, true}},
+                                ColumnDef{"year", ScalarType::kInt64}, ColumnDef{"terms", SparseColumnSpec{100, SparseIndexKind::kInverted}}});
+    ASSERT_TRUE(schema.ok()) << schema.status();
+    ASSERT_TRUE(engine->CreateTable("db", *schema).ok());
+    auto make = [](const std::string &pk, int64_t year) {
+        auto row = Row(pk, {1, 2, 3, 4, 5, 6, 7, 8}, year);
+        row.fields.emplace("terms", SparseVector{{3}, {static_cast<float>(year)}});
+        return row;
+    };
+    ASSERT_TRUE(engine->Insert("db", "docs", {make("a", 1), make("b", 2), make("c", 3), make("d", 4), make("e", 5)}).ok());
+    auto table = *engine->GetTable("db", "docs");
+    const auto original = GetField(*engine, "c", "emb");
+    ASSERT_TRUE(original.has_value());
+    ASSERT_TRUE(engine->Delete("db", "docs", {"b"}).ok());
+    ASSERT_TRUE(engine->CreateSnapshot().ok());
+    EXPECT_EQ(table->Stats().columns[0].indexed_rows, 5U);
+    ASSERT_TRUE(engine->Upsert("db", "docs", {make("d", 6)}).ok());
+    const auto saved = engine->CreateSnapshot();
+    ASSERT_TRUE(saved.ok()) << saved.status();
+    EXPECT_EQ(table->Stats().columns[0].indexed_rows, 4U);
+    ASSERT_TRUE(engine->Insert("db", "docs", {make("f", 7)}).ok());
+    ASSERT_TRUE(engine->Upsert("db", "docs", {make("a", 8)}).ok());
+    ASSERT_TRUE(engine->Delete("db", "docs", {"e"}).ok());
+    engine.reset();
+    engine = MustOpen();
+    ASSERT_NE(engine, nullptr);
+    EXPECT_THAT(engine->ListDatabases(), ElementsAre("db", "empty"));
+    EXPECT_EQ(engine->last_lsn(), *saved + 3);
+    EXPECT_EQ(engine->replayed_records(), 3U);
+    const auto restored = GetField(*engine, "c", "emb");
+    ASSERT_TRUE(restored.has_value());
+    EXPECT_EQ(Bits(std::get<std::vector<float>>(*restored)), Bits(std::get<std::vector<float>>(*original)));
+    EXPECT_FALSE(GetField(*engine, "b", "year"));
+    EXPECT_FALSE(GetField(*engine, "e", "year"));
+    const auto year = GetField(*engine, "a", "year");
+    ASSERT_TRUE(year.has_value());
+    EXPECT_EQ(std::get<int64_t>(*year), 8);
+    table = *engine->GetTable("db", "docs");
+    const auto stats = table->Stats();
+    EXPECT_EQ(stats.live_rows, 4U);
+    EXPECT_EQ(stats.deleted_rows, 4U);
+    EXPECT_EQ(stats.columns[0].indexed_rows, 6U);
+    EXPECT_EQ(stats.columns[2].indexed_rows, 6U);
+    auto query = DenseQuery({1, 2, 3, 4, 5, 6, 7, 8}, 4);
+    auto dense = table->Search(query);
+    ASSERT_TRUE(dense.ok()) << dense.status();
+    ASSERT_EQ(dense->rows.size(), 4U);
+    EXPECT_EQ(dense->rows.front().primary_key, "c");
+    query.routes[0].column = "terms";
+    query.routes[0].query = SparseVector{{3}, {1}};
+    auto sparse = table->Search(query);
+    ASSERT_TRUE(sparse.ok()) << sparse.status();
+    ASSERT_EQ(sparse->rows.size(), 4U);
+    EXPECT_EQ(sparse->rows.front().primary_key, "a");
+    EXPECT_EQ(sparse->rows.back().primary_key, "c");
+    ASSERT_TRUE(engine->CreateSnapshot().ok());
+    engine.reset();
+    engine = MustOpen();
+    EXPECT_EQ(engine->replayed_records(), 0U);
+    table = *engine->GetTable("db", "docs");
+    EXPECT_EQ(table->Stats().columns[2].indexed_rows, 4U);
+    ASSERT_TRUE(engine->Insert("db", "docs", {make("b", 9)}).ok());
+    EXPECT_EQ(table->Stats().live_rows, 5U);
+    EXPECT_EQ(table->Stats().deleted_rows, 4U);
+    EXPECT_EQ(table->Search(query)->rows.front().primary_key, "b");
+}
+
+TEST_F(EngineReplayTest, AcknowledgedWriteSurvivesAbruptExit) {
+    ASSERT_EXIT(
+        {
+            auto engine = MustOpen();
+            if (!engine->CreateDatabase("db").ok() || !engine->CreateTable("db", DocsSchema()).ok() || !engine->CreateSnapshot().ok() ||
+                !engine->Insert("db", "docs", {Row("saved", {1, 2, 3, 4, 5, 6, 7, 8})}).ok()) {
+                std::_Exit(1);
+            }
+            std::_Exit(0);
+        },
+        ::testing::ExitedWithCode(0), "");
+    auto engine = MustOpen();
+    ASSERT_NE(engine, nullptr);
+    EXPECT_EQ(engine->replayed_records(), 1U);
+    EXPECT_TRUE(GetField(*engine, "saved", "year"));
 }
 
 TEST_F(EngineReplayTest, HnswReplayGivesSameResults) {

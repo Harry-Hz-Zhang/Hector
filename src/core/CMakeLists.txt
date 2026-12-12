@@ -14,6 +14,7 @@ target_sources(hector_core
         filter_impl.cpp
         fusion_impl.cpp
         schema_impl.cpp
+        snapshot_impl.cpp
         table_impl.cpp
         wal_codec_impl.cpp)
 target_link_libraries(hector_core PUBLIC hector_index hector_storage hector_common absl::flat_hash_map

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -69,6 +70,46 @@ TEST(MetricTest, NormalizesFiniteVectorsWithDoublePrecision) {
     NormalizeInPlace(large);
     EXPECT_NEAR(large[0], std::sqrt(0.5F), 1e-6);
     EXPECT_NEAR(large[1], std::sqrt(0.5F), 1e-6);
+}
+
+TEST(Int8DistanceTest, SymmetricRoundingAndZero) {
+    std::array<int8_t, 6> code{};
+    const auto params = QuantizeInt8(std::array{254.F, -254.F, 1.F, -1.F, 0.9F, -0.9F}, code);
+    EXPECT_EQ(code, (std::array<int8_t, 6>{127, -127, 1, -1, 0, 0}));
+    EXPECT_EQ(params.scale, 2);
+    EXPECT_EQ(params.norm_squared, 2 * (254 * 254 + 2 * 2));
+
+    const auto zero = QuantizeInt8(std::array<float, 6>{}, code);
+    EXPECT_EQ(code, (std::array<int8_t, 6>{}));
+    EXPECT_EQ(zero.scale, 0);
+    EXPECT_EQ(zero.norm_squared, 0);
+    EXPECT_EQ(Int8Distance(MetricType::kL2, zero, params, 0), params.norm_squared);
+    EXPECT_EQ(Int8Distance(MetricType::kInnerProduct, zero, params, 0), 0);
+}
+
+TEST(Int8DistanceTest, IndependentScalesAndReconstructedNorms) {
+    std::array<int8_t, 3> a{}, b{};
+    const auto x = QuantizeInt8(std::array{127.F, 0.49F, -2.F}, a);
+    const auto y = QuantizeInt8(std::array{254.F, 0.F, 6.F}, b);
+    const auto dot = Int8DotNeon(a.data(), b.data(), a.size());
+    EXPECT_EQ(dot, 127 * 127 - 6);
+    EXPECT_EQ(Int8Distance(MetricType::kL2, x, y, dot), 127 * 127 + 8 * 8);
+    EXPECT_EQ(Int8Distance(MetricType::kInnerProduct, x, y, dot), -2 * dot);
+    EXPECT_EQ(Int8Distance(MetricType::kCosine, x, y, dot), -2 * dot);
+}
+
+TEST(Int8DistanceTest, SignedNeonBlocksAndEveryTailMatchScalar) {
+    std::vector<int8_t> a(4096), b(4096);
+    for (int i = 0; i < 4096; ++i) {
+        a[i] = static_cast<int8_t>((i * 31 + 1) % 255 - 127);
+        b[i] = static_cast<int8_t>((i * 7 + 11) % 255 - 127);
+    }
+    for (size_t n = 1; n <= 64; ++n) {
+        EXPECT_EQ(Int8DotNeon(a.data(), b.data(), n), Int8DotScalar(a.data(), b.data(), n)) << n;
+    }
+    std::fill(a.begin(), a.end(), 127);
+    std::fill(b.begin(), b.end(), -127);
+    EXPECT_EQ(Int8DotNeon(a.data(), b.data(), a.size()), -4096 * 127 * 127);
 }
 
 } // namespace
