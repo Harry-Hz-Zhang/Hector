@@ -32,7 +32,7 @@ constexpr std::string_view kFirstSegment = "wal-00000000000000000001.log";
 constexpr std::string_view kThirdSegment = "wal-00000000000000000003.log";
 constexpr std::string_view kFourthSegment = "wal-00000000000000000004.log";
 constexpr size_t kSegmentHeaderSize = 6;
-constexpr size_t kRecordHeaderSize = 14;
+constexpr size_t kRecordHeaderSize = 14 + 4 + 4;
 
 std::string ReadFile(const fs::path &path) {
     std::ifstream in(path, std::ios::binary);
@@ -143,7 +143,7 @@ TEST_F(FileWalTest, AppendAssignsIncreasingLsn) {
     ASSERT_TRUE(fs::exists(segment));
     const std::string data = ReadFile(segment);
     ASSERT_GE(data.size(), kSegmentHeaderSize);
-    EXPECT_EQ(data.substr(0, kSegmentHeaderSize), std::string("\x48\x57\x41\x4C\x01\x00", kSegmentHeaderSize));
+    EXPECT_EQ(data.substr(0, kSegmentHeaderSize), std::string("\x48\x57\x41\x4C\x02\x00", kSegmentHeaderSize));
 }
 
 TEST_F(FileWalTest, SyncUpToMakesRecordsReadable) {
@@ -292,7 +292,7 @@ TEST_F(FileWalTest, RejectsBadHeaderOrLsnGap) {
     const fs::path bad_version = WriteTwoRecords(bad_version_dir);
     data = ReadFile(bad_version);
     ASSERT_GE(data.size(), kSegmentHeaderSize);
-    data[4] = '\x02';
+    data[4] = '\x03';
     WriteFile(bad_version, data);
     wal = OpenFileWal(bad_version_dir);
     EXPECT_EQ(wal.status().code(), absl::StatusCode::kDataLoss) << wal.status();
@@ -341,6 +341,133 @@ TEST_F(FileWalTest, RejectsCorruptMiddleSegment) {
     absl::StatusOr<std::unique_ptr<Wal>> wal = OpenFileWal(dir_);
     EXPECT_EQ(wal.status().code(), absl::StatusCode::kDataLoss) << wal.status();
     EXPECT_NE(wal.status().message().find(kFirstSegment), std::string_view::npos) << wal.status();
+}
+
+TEST_F(FileWalTest, LegacySegmentStaysReadOnly) {
+    fs::create_directory(dir_);
+    // v1: HWAL、版本号，接一条 length=3, lsn=1, type=7 的记录。
+    const std::string original("HWAL\1\0\3\0\0\0\1\0\0\0\0\0\0\0\7\0old", 23);
+    WriteFile(dir_ / kFirstSegment, original);
+    {
+        auto wal = MustOpen(dir_);
+        ASSERT_NE(wal, nullptr);
+        ASSERT_EQ(wal->last_lsn(), 1U);
+        ASSERT_TRUE(wal->Append(8, "new").ok());
+        ASSERT_TRUE(wal->SyncUpTo(2).ok());
+    }
+    EXPECT_EQ(ReadFile(dir_ / kFirstSegment), original);
+    auto wal = MustOpen(dir_);
+    ASSERT_NE(wal, nullptr);
+    auto records = Collect(*wal, 0);
+    ASSERT_TRUE(records.ok()) << records.status();
+    ASSERT_EQ(records->size(), 2U);
+    EXPECT_EQ(records->front().payload, "old");
+    EXPECT_EQ(records->back().payload, "new");
+}
+
+TEST_F(FileWalTest, SizeBasedRotationAndCrc) {
+    FileWalOptions options;
+    options.segment_bytes = kSegmentHeaderSize + 2 * (kRecordHeaderSize + 1);
+    {
+        auto wal = OpenFileWal(dir_, options);
+        ASSERT_TRUE(wal.ok()) << wal.status();
+        ASSERT_TRUE((*wal)->Append(1, "A").ok());
+        ASSERT_TRUE((*wal)->Append(1, "B").ok());
+        ASSERT_TRUE((*wal)->Append(1, std::string(64, 'C')).ok());
+        ASSERT_TRUE((*wal)->Append(1, "D").ok());
+        ASSERT_TRUE((*wal)->SyncUpTo(4).ok());
+        EXPECT_EQ(SegmentNames(dir_),
+                  (std::vector<std::string>{std::string(kFirstSegment), std::string(kThirdSegment), std::string(kFourthSegment)}));
+    }
+    const auto path = dir_ / kFourthSegment;
+    const std::string record = ReadFile(path);
+    for (size_t offset : {kSegmentHeaderSize, kSegmentHeaderSize + 12, record.size() - 1}) {
+        auto damaged = record;
+        damaged[offset] = 0;
+        WriteFile(path, damaged);
+        EXPECT_EQ(OpenFileWal(dir_).status().code(), absl::StatusCode::kDataLoss);
+        EXPECT_EQ(ReadFile(path), damaged);
+    }
+    WriteFile(path, record.substr(0, record.size() - 1));
+    auto wal = MustOpen(dir_);
+    ASSERT_NE(wal, nullptr);
+    EXPECT_EQ(wal->last_lsn(), 3U);
+    EXPECT_EQ(fs::file_size(path), kSegmentHeaderSize);
+}
+
+TEST_F(FileWalTest, SnapshotPublishesBeforeReclaimAndKeepsSuffixContiguous) {
+    const auto old = WriteTwoRecords(dir_);
+    const auto previous = ReadFile(old);
+    {
+        auto wal = MustOpen(dir_);
+        ASSERT_NE(wal, nullptr);
+        auto none = wal->LoadSnapshot([](ByteReader &) { return absl::InternalError("unexpected load"); });
+        ASSERT_TRUE(none.ok());
+        EXPECT_EQ(*none, 0U);
+        ASSERT_TRUE(wal->SaveSnapshot(2, [](ByteWriter &out) { return out.WriteString("snapshot"); }).ok());
+        EXPECT_FALSE(fs::exists(old));
+        EXPECT_TRUE(fs::exists(dir_ / kThirdSegment));
+        ASSERT_TRUE(wal->Append(1, "after").ok());
+        ASSERT_TRUE(wal->Rotate().ok());
+        ASSERT_TRUE(wal->Append(1, "next").ok());
+        ASSERT_TRUE(wal->SyncUpTo(4).ok());
+        EXPECT_FALSE(wal->SaveSnapshot(4, [](ByteWriter &) { return absl::InternalError("interrupted"); }).ok());
+    }
+    // 模拟快照已发布、旧日志尚未删除，另有未完成的新快照。
+    WriteFile(old, previous);
+    WriteFile(dir_ / "snapshot.tmp", "torn");
+    {
+        auto wal = MustOpen(dir_);
+        ASSERT_NE(wal, nullptr);
+        EXPECT_EQ(wal->last_lsn(), 4U);
+        auto lsn = wal->LoadSnapshot([](ByteReader &in) {
+            auto text = in.ReadString();
+            EXPECT_TRUE(text.ok() && *text == "snapshot");
+            return text.status();
+        });
+        ASSERT_TRUE(lsn.ok()) << lsn.status();
+        EXPECT_EQ(*lsn, 2U);
+        auto records = Collect(*wal, *lsn);
+        ASSERT_TRUE(records.ok()) << records.status();
+        ASSERT_EQ(records->size(), 2U);
+        EXPECT_EQ(records->front().payload, "after");
+        EXPECT_EQ(records->back().payload, "next");
+    }
+    ASSERT_TRUE(fs::remove(dir_ / kThirdSegment));
+    EXPECT_EQ(OpenFileWal(dir_).status().code(), absl::StatusCode::kDataLoss);
+}
+
+TEST_F(FileWalTest, FailedSnapshotRotationStopsFurtherWrites) {
+    bool fail_header = false;
+    FileWalOptions options;
+    options.write_override = [&](std::span<const std::byte>) {
+        return fail_header ? absl::InternalError("cannot write segment header") : absl::OkStatus();
+    };
+    auto wal = OpenFileWal(dir_, options);
+    ASSERT_TRUE(wal.ok());
+    ASSERT_TRUE((*wal)->Append(1, "row").ok());
+    fail_header = true;
+    EXPECT_EQ((*wal)->SaveSnapshot(1, [](ByteWriter &) { return absl::OkStatus(); }).code(), absl::StatusCode::kInternal);
+    EXPECT_FALSE(fs::exists(dir_ / "snapshot.bin"));
+    fail_header = false;
+    EXPECT_EQ((*wal)->Append(1, "later").status().code(), absl::StatusCode::kFailedPrecondition);
+}
+
+TEST_F(FileWalTest, SnapshotRejectsCorruptBytesAndTruncation) {
+    {
+        auto wal = MustOpen(dir_);
+        ASSERT_NE(wal, nullptr);
+        ASSERT_TRUE(wal->SaveSnapshot(0, [](ByteWriter &out) { return out.WriteString("abc"); }).ok());
+    }
+    const auto path = dir_ / "snapshot.bin";
+    const auto original = ReadFile(path);
+    ASSERT_GT(original.size(), 4U);
+    auto corrupt = original;
+    corrupt[corrupt.size() - 5] = 0;
+    WriteFile(path, corrupt);
+    EXPECT_EQ(OpenFileWal(dir_).status().code(), absl::StatusCode::kDataLoss);
+    WriteFile(path, original.substr(0, original.size() - 1));
+    EXPECT_EQ(OpenFileWal(dir_).status().code(), absl::StatusCode::kDataLoss);
 }
 
 TEST_F(FileWalTest, WriteErrorEntersFailedState) {

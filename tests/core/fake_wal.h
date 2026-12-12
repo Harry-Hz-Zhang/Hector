@@ -114,6 +114,45 @@ class FakeWal final : public Wal {
         return absl::OkStatus();
     }
 
+    void set_on_snapshot(std::function<void(Lsn)> hook) {
+        std::lock_guard lock(mu_);
+        on_snapshot_ = std::move(hook);
+    }
+
+    absl::Status SaveSnapshot(Lsn lsn, const std::function<absl::Status(ByteWriter &)> &save) override {
+        std::function<void(Lsn)> hook;
+        {
+            std::lock_guard lock(mu_);
+            hook = on_snapshot_;
+        }
+        if (hook) {
+            hook(lsn);
+        }
+        StringByteWriter writer;
+        if (auto status = save(writer); !status.ok()) {
+            return status;
+        }
+        std::lock_guard lock(mu_);
+        snapshot_.emplace(lsn, writer.data());
+        return absl::OkStatus();
+    }
+
+    absl::StatusOr<Lsn> LoadSnapshot(const std::function<absl::Status(ByteReader &)> &load) override {
+        std::optional<std::pair<Lsn, std::string>> snapshot;
+        {
+            std::lock_guard lock(mu_);
+            snapshot = snapshot_;
+        }
+        if (!snapshot) {
+            return 0;
+        }
+        StringByteReader reader(snapshot->second);
+        if (auto status = load(reader); !status.ok()) {
+            return status;
+        }
+        return snapshot->first;
+    }
+
     absl::Status Rotate() override { return absl::OkStatus(); }
     Lsn last_lsn() const override {
         std::lock_guard<std::mutex> lock(mu_);
@@ -156,6 +195,8 @@ class FakeWal final : public Wal {
     std::optional<absl::Status> sync_error_;
     std::function<void(uint16_t)> on_append_;
     std::function<void(Lsn)> on_sync_;
+    std::function<void(Lsn)> on_snapshot_;
+    std::optional<std::pair<Lsn, std::string>> snapshot_;
 };
 
 } // namespace test_support

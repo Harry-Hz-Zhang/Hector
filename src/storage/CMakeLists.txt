@@ -7,5 +7,5 @@ target_sources(hector_storage
         byte_io_impl.cpp
         file_wal_impl.cpp)
 target_link_libraries(hector_storage PUBLIC hector_common
-    PRIVATE absl::strings spdlog::spdlog)
+    PRIVATE absl::crc32c absl::strings spdlog::spdlog)
 hector_target_defaults(hector_storage)
