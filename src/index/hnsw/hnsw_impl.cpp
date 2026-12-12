@@ -19,9 +19,9 @@ namespace hector {
 namespace {
 uint64_t SplitMix64(uint64_t value) {
     value += 0x9e3779b97f4a7c15ULL;
-    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
-    return value ^ (value >> 31);
+    value = (value ^ (value >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+    value = (value ^ (value >> 27U)) * 0x94d049bb133111ebULL;
+    return value ^ (value >> 31U);
 }
 } // namespace
 
@@ -30,7 +30,7 @@ HnswIndex::HnswIndex(uint32_t dim, MetricType metric, const HnswConfig &config, 
       level_scale_(1.0 / std::log(config.m)) {}
 
 int HnswIndex::SampleLevel(RowId id) const {
-    const auto bits = SplitMix64(mixed_seed_ ^ id) >> 11;
+    const auto bits = SplitMix64(mixed_seed_ ^ id) >> 11U;
     const double u = static_cast<double>(std::max<uint64_t>(1, bits)) * 0x1p-53;
     return std::min(16, static_cast<int>(-std::log(u) * level_scale_));
 }
@@ -142,7 +142,7 @@ void HnswIndex::Add(RowId id) {
         upper_.resize(rows);
     }
     level_[id] = static_cast<int8_t>(height);
-    upper_[id].resize(height * (1 + Limit(1)));
+    upper_[id].resize(static_cast<size_t>(height) * (1 + Limit(1)));
     ++count_;
     if (max_level_ >= 0) {
         const auto query = accessor_->Get(id);
@@ -223,7 +223,7 @@ GraphStats HnswIndex::Stats() const {
         }
     }
     for (int layer = 0; layer <= max_level_; ++layer) {
-        result.mean_degree[layer] /= result.nodes_per_level[layer];
+        result.mean_degree[layer] /= static_cast<double>(result.nodes_per_level[layer]);
     }
     std::vector<RowId> queue{entry_};
     std::vector<bool> seen(level_.size());
