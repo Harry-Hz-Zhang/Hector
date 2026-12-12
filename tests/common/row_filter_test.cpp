@@ -56,7 +56,7 @@ TEST(RowFilterTest, VisibleBelowStopsAtLimit) {
     EXPECT_EQ(*rows, (std::vector<RowId>{0, 64}));
     EXPECT_EQ(filter.AllowedCountHint(), 5U);
     EXPECT_FALSE(RowFilter::AllowAll(3).VisibleBelow(8));
-    EXPECT_TRUE(RowFilter(0, &deleted, &allow).VisibleBelow(3)->empty());
+    EXPECT_EQ(RowFilter(0, &deleted, &allow).VisibleBelow(3), std::vector<RowId>{});
 }
 
 } // namespace

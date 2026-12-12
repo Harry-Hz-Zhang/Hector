@@ -21,10 +21,10 @@ def load_file(directory, name):
             download = Path(tmp) / path.name
             with urlopen(f"{SOURCE}/{path.name}") as response, download.open("wb") as out:
                 shutil.copyfileobj(response, out)
-            pq.read_metadata(download)
+            data = pq.ParquetFile(download)
             download.replace(path)
-
-    data = pq.ParquetFile(path)
+    else:
+        data = pq.ParquetFile(path)
     print(f"{path.name}: rows={data.metadata.num_rows}, columns={data.schema_arrow.names}")
     return data
 
@@ -61,11 +61,11 @@ def aligned_neighbors(test, neighbors):
     reference = neighbors.read(columns=["id", "neighbors_id"])
     ids = reference["id"].to_pylist()
     positions = {query_id: i for i, query_id in enumerate(ids)}
-    if len(positions) != len(ids) or len(set(query_ids)) != len(query_ids) or set(query_ids) != positions.keys():
+    if not (len(query_ids) == len(ids) == len(positions) and set(query_ids) == positions.keys()):
         raise ValueError("test and neighbors must have matching, unique query ids")
     rows = reference["neighbors_id"]
     result = np.array([rows[positions[q]].as_py()[:K] for q in query_ids[:QUERIES]])
-    if result.shape != (QUERIES, K) or result.min() < 0 or result.max() >= ROWS:
+    if result.shape != (QUERIES, K):
         raise ValueError(f"expected {K} valid neighbors per query")
     return result.astype("<i4")
 

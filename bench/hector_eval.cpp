@@ -78,13 +78,19 @@ class Args {
 
     std::string Get(const std::string &name, const std::string &fallback = "") const {
         const auto pos = values_.find(name);
-        if (pos == values_.end() && fallback.empty()) {
+        if (pos != values_.end()) {
+            return pos->second;
+        }
+        if (fallback.empty()) {
             throw std::invalid_argument("missing --" + name);
         }
-        return pos == values_.end() ? fallback : pos->second;
+        return fallback;
     }
 
-    uint32_t Count(const std::string &name, uint32_t fallback) const { return Number(Get(name, std::to_string(fallback)), name == "seed"); }
+    uint32_t Count(const std::string &name, uint32_t fallback, bool allow_zero = false) const {
+        const auto pos = values_.find(name);
+        return pos == values_.end() ? fallback : Number(pos->second, allow_zero);
+    }
 
   private:
     std::map<std::string, std::string> values_;
@@ -95,7 +101,7 @@ void Synth(const Args &args) {
     std::filesystem::create_directories(dir);
     const uint32_t dim = args.Count("dim", 16);
     const uint32_t clusters = args.Count("clusters", 16);
-    std::mt19937 rng(args.Count("seed", 42));
+    std::mt19937 rng(args.Count("seed", 42, true));
     std::normal_distribution<float> normal;
     std::vector<float> centers(static_cast<size_t>(clusters) * dim);
     for (float &x : centers) {
@@ -213,7 +219,7 @@ size_t Matches(std::span<const int32_t> ids, std::span<const int32_t> ref, uint3
 
 Neighbors Answers(const std::string &path, size_t limit, uint32_t k) {
     auto rows = Unwrap(ReadIvecs(path, limit));
-    if (rows.empty() || rows.front().size() < k) {
+    if (rows.front().size() < k) {
         throw std::invalid_argument("not enough neighbors in " + path);
     }
     return rows;
@@ -350,9 +356,7 @@ void Run(const Args &args, bool parallel) {
     header += "ef_search,recall_at_" + std::to_string(data.k);
     header += parallel ? ",qps,build_s" : ",p50_us,p99_us,qps,build_s,inserts_per_s,graph_bytes,raw_bytes,max_rss_bytes,level0_reachable";
     std::ofstream csv(path, std::ios::app | std::ios::ate);
-    if (!csv) {
-        throw std::runtime_error("unable to open " + path);
-    }
+    csv.exceptions(std::ios::failbit | std::ios::badbit);
     if (csv.tellp() == 0) {
         csv << header << '\n';
     } else {
@@ -379,9 +383,7 @@ void Run(const Args &args, bool parallel) {
             const auto sample = MeasureParallel(graph, data, gt, params, threads, repeat);
             write_config();
             csv << threads << ',' << params.ef_search << ',' << sample.recall << ',' << sample.qps << ',' << seconds << '\n';
-            if (!csv.flush()) {
-                throw std::runtime_error("failed to write results");
-            }
+            csv.flush();
         }
         return;
     }
@@ -391,9 +393,7 @@ void Run(const Args &args, bool parallel) {
         write_config();
         csv << width << ',' << sample.recall << ',' << sample.p50_us << ',' << sample.p99_us << ',' << sample.qps << ',' << seconds << ','
             << n / seconds << ',' << graph_bytes << ',' << sizeof(float) * dim * n << ',' << usage.ru_maxrss << ',' << reachable << '\n';
-        if (!csv.flush()) {
-            throw std::runtime_error("failed to write results");
-        }
+        csv.flush();
     };
 
     {

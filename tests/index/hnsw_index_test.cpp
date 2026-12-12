@@ -34,7 +34,7 @@ constexpr RowId kRows = 5000;
 constexpr RowId kQueries = 200;
 
 std::vector<std::vector<float>> Clustered(RowId n, uint32_t dim = kDim) {
-    std::mt19937 rng(42);
+    std::mt19937 rng(42); // NOLINT(bugprone-random-generator-seed) 召回测试固定样本。
     std::normal_distribution<float> normal;
     std::vector<std::vector<float>> centers(16, std::vector<float>(dim));
     for (auto &center : centers) {
@@ -160,8 +160,8 @@ TEST(HnswIndexTest, MemoryBytesExcludesRawVectors) {
     FakeDenseAccessor data(128, Clustered(kN, 128));
     HnswIndex graph(128, MetricType::kL2, kConfig, &data);
     AddRows(graph, kN);
-    EXPECT_GE(graph.MemoryBytes(), kN * 33 * sizeof(RowId));
-    EXPECT_LT(graph.MemoryBytes(), kN * 128 * sizeof(float));
+    EXPECT_GE(graph.MemoryBytes(), sizeof(RowId) * 33 * kN);
+    EXPECT_LT(graph.MemoryBytes(), sizeof(float) * 128 * kN);
 }
 
 void ExpectRecall(MetricType metric, const RowFilter &filter, double threshold) {
@@ -303,6 +303,7 @@ TEST(HnswIndexTest, ConcurrentSearchAndAdd) {
     std::atomic<RowId> published{kInitial};
     std::barrier start(5);
     std::vector<std::thread> readers;
+    readers.reserve(4);
     for (RowId t = 0; t < 4; ++t) {
         readers.emplace_back([&, t] {
             for (RowId round = 0; round < kRounds; ++round) {
@@ -354,7 +355,7 @@ TEST(HnswIndexTest, VisitedEpochWrapsAcrossGraphs) {
     HnswIndex second(1, MetricType::kL2, kConfig, &data);
     AddRows(first, 2);
     AddRows(second, 2);
-    for (uint32_t i = 0; i <= (1U << 16); ++i) {
+    for (uint32_t i = 0; i <= (1U << 16U); ++i) {
         const auto &graph = i % 2 == 0 ? first : second;
         const auto hits = graph.Search(std::array{2.F}, 1, {1}, RowFilter::AllowAll(2));
         ASSERT_EQ(hits.size(), 1U) << i;

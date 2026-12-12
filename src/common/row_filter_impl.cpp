@@ -41,9 +41,8 @@ std::optional<std::vector<RowId>> RowFilter::VisibleBelow(size_t limit) const {
         if (bit >= row_count_) {
             return false;
         }
-        const auto id = static_cast<RowId>(bit);
-        if (Allows(id)) {
-            rows.push_back(id);
+        if (!tombstones_ || !tombstones_->Test(bit)) {
+            rows.push_back(static_cast<RowId>(bit));
         }
         return rows.size() < limit;
     });

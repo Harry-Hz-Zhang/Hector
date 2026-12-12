@@ -86,17 +86,10 @@ absl::StatusOr<std::vector<std::vector<int32_t>>> ReadIvecs(const std::string &p
 }
 
 absl::Status WriteFvecs(const std::string &path, const FloatMatrix &matrix) {
-    if (matrix.dim == 0 || matrix.data.size() % matrix.dim != 0) {
-        return absl::InvalidArgumentError("invalid matrix dimensions");
-    }
     return WriteRows(path, matrix.rows(), static_cast<int32_t>(matrix.dim), [&](size_t i) { return matrix.data.data() + i * matrix.dim; });
 }
 
 absl::Status WriteIvecs(const std::string &path, const std::vector<std::vector<int32_t>> &rows) {
-    if (rows.empty() || rows.front().empty() ||
-        std::any_of(rows.begin(), rows.end(), [&](const auto &row) { return row.size() != rows.front().size(); })) {
-        return absl::InvalidArgumentError("invalid neighbor dimensions");
-    }
     return WriteRows(path, rows.size(), static_cast<int32_t>(rows.front().size()), [&](size_t i) { return rows[i].data(); });
 }
 

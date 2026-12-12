@@ -167,6 +167,7 @@ TEST_F(TableSearchTest, HnswRouteHonorsFilterAndTombstones) {
     auto table = Table::Create(SearchSchema(MetricType::kL2, DenseIndexKind::kHnsw));
     ASSERT_TRUE(table.ok()) << table.status();
     std::vector<RowInput> rows;
+    rows.reserve(50);
     for (int i = 0; i < 50; ++i) {
         rows.push_back(Row("p" + std::to_string(i), {static_cast<float>(i), 0}, {}, 2020 + i % 2));
     }

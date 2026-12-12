@@ -6,7 +6,7 @@ dir=datasets/sift1m
 verify_only=false
 while (($#)); do
     case "$1" in
-        --dir) dir=${2:?--dir 需要目录}; shift 2 ;;
+        --dir) dir=$2; shift 2 ;;
         --verify-only) verify_only=true; shift ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac

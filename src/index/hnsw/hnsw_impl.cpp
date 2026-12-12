@@ -186,8 +186,9 @@ void HnswIndex::Build(std::span<const RowId> ids, uint32_t threads) {
         Prepare(id);
     }
     entry_ = ids.front();
-    max_level_ = static_cast<int>(level_[entry_]);
-    if (threads == 1 || ids.size() == 1) {
+    max_level_ = static_cast<uint8_t>(level_[entry_]);
+    const auto worker_count = std::min<size_t>(threads, ids.size() - 1);
+    if (worker_count <= 1) {
         for (RowId id : ids.subspan(1)) {
             Connect(id, insert_visited_, nullptr);
         }
@@ -196,7 +197,6 @@ void HnswIndex::Build(std::span<const RowId> ids, uint32_t threads) {
     BuildLocks locks;
     std::atomic<size_t> next{1};
     std::vector<std::thread> workers;
-    const auto worker_count = std::min<size_t>(threads, ids.size() - 1);
     workers.reserve(worker_count);
     for (size_t t = 0; t < worker_count; ++t) {
         workers.emplace_back([&] {
@@ -216,7 +216,7 @@ void HnswIndex::Build(std::span<const RowId> ids, uint32_t threads) {
 }
 
 void HnswIndex::Connect(RowId id, VisitedList &visited, BuildLocks *locks) {
-    const int height = static_cast<int>(level_[id]);
+    const int height = static_cast<uint8_t>(level_[id]);
     RowId entry;
     int highest;
     {

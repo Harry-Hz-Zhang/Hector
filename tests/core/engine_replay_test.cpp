@@ -174,6 +174,7 @@ TEST_F(EngineReplayTest, RestartRestoresState) {
 TEST_F(EngineReplayTest, HnswReplayGivesSameResults) {
     std::mt19937 rng(42); // NOLINT(bugprone-random-generator-seed) 固定样本便于复现。
     std::vector<RowInput> rows;
+    rows.reserve(2000);
     for (int i = 0; i < 2000; ++i) {
         rows.push_back(Row(absl::StrCat("p", i), RandomVector(rng)));
     }
