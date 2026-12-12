@@ -20,24 +20,21 @@ namespace hector::server {
 
 // index_type 未指定转为 kFlat，metric 与普通列 type 未指定时报错。
 // HNSW 参数交给 Schema 解析。只有消息明确指定了 seed 时才覆盖配置的缺省值。
-absl::StatusOr<Schema> SchemaFromProto(const v1::TableSchema& proto);
+absl::StatusOr<Schema> SchemaFromProto(const v1::TableSchema &proto);
 // 回显填好默认值的 Schema。
-v1::TableSchema SchemaToProto(const Schema& schema);
+v1::TableSchema SchemaToProto(const Schema &schema);
 
-absl::StatusOr<std::vector<RowInput>> RowsFromProto(
-    const google::protobuf::RepeatedPtrField<v1::Row>& rows);
-void RowToProto(const RowOutput& row, v1::Row* proto);
+absl::StatusOr<std::vector<RowInput>> RowsFromProto(const google::protobuf::RepeatedPtrField<v1::Row> &rows);
+void RowToProto(const RowOutput &row, v1::Row *proto);
 
 // 只接受缺省或 RRF，rrf_k 的零值由 Fuse 解释；
 // SPARSE_ALGORITHM_UNSPECIFIED 转为 kAuto。
-absl::StatusOr<SearchRequest> SearchRequestFromProto(
-    const v1::SearchRequest& proto);
-void SearchResultToProto(const SearchResult& result, v1::SearchResponse* proto);
+absl::StatusOr<SearchRequest> SearchRequestFromProto(const v1::SearchRequest &proto);
+void SearchResultToProto(const SearchResult &result, v1::SearchResponse *proto);
 
 // last_lsn 是整个引擎的最后一条 WAL 记录的 LSN，不是本表的。
-void StatsToProto(const TableStats& stats, Lsn last_lsn,
-                  v1::GetStatsResponse* proto);
+void StatsToProto(const TableStats &stats, Lsn last_lsn, v1::GetStatsResponse *proto);
 
-}  // namespace hector::server
+} // namespace hector::server
 
-#endif  // HECTOR_SERVER_PROTO_CONVERT_H_
+#endif // HECTOR_SERVER_PROTO_CONVERT_H_

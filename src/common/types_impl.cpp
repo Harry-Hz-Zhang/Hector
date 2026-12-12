@@ -2,11 +2,11 @@ module hector.common;
 
 namespace hector {
 
-bool HitLess(const Hit& a, const Hit& b) {
-  if (a.distance != b.distance) {
-    return a.distance < b.distance;
-  }
-  return a.row_id < b.row_id;
+bool HitLess(const Hit &a, const Hit &b) {
+    if (a.distance != b.distance) {
+        return a.distance < b.distance;
+    }
+    return a.row_id < b.row_id;
 }
 
-}  // namespace hector
+} // namespace hector

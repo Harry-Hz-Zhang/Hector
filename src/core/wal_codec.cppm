@@ -15,39 +15,39 @@ namespace hector {
 
 // Engine 写入 WAL 的记录类型（WalRecord::type）。
 enum class WalRecordType : uint16_t {
-  kCreateDatabase = 1,
-  kDropDatabase = 2,
-  kCreateTable = 3,
-  kDropTable = 4,
-  kInsert = 5,
-  kUpsert = 6,
-  kDelete = 7,
+    kCreateDatabase = 1,
+    kDropDatabase = 2,
+    kCreateTable = 3,
+    kDropTable = 4,
+    kInsert = 5,
+    kUpsert = 6,
+    kDelete = 7,
 };
 
 // 类型 3 的内容。
 struct CreateTableRecord {
-  std::string database;
-  Schema schema;
+    std::string database;
+    Schema schema;
 };
 
 // 类型 4 的内容。
 struct DropTableRecord {
-  std::string database;
-  std::string table;
+    std::string database;
+    std::string table;
 };
 
 // 类型 5、6 的内容：PreparedBatch.rows（归一化与稀疏排序之后的行）。
 struct WriteRowsRecord {
-  std::string database;
-  std::string table;
-  std::vector<RowInput> rows;
+    std::string database;
+    std::string table;
+    std::vector<RowInput> rows;
 };
 
 // 类型 7 的内容：Delete 请求中的主键列表。
 struct DeleteRecord {
-  std::string database;
-  std::string table;
-  std::vector<std::string> primary_keys;
+    std::string database;
+    std::string table;
+    std::vector<std::string> primary_keys;
 };
 
 // payload 用 ByteWriter 编码（小端序，字符串带 u32 长度前缀）：
@@ -66,23 +66,16 @@ struct DeleteRecord {
 absl::StatusOr<std::string> EncodeDatabaseName(std::string_view name);
 absl::StatusOr<std::string> DecodeDatabaseName(std::string_view payload);
 
-absl::StatusOr<std::string> EncodeCreateTable(std::string_view database,
-                                              const Schema& schema);
+absl::StatusOr<std::string> EncodeCreateTable(std::string_view database, const Schema &schema);
 absl::StatusOr<CreateTableRecord> DecodeCreateTable(std::string_view payload);
 
-absl::StatusOr<std::string> EncodeDropTable(std::string_view database,
-                                            std::string_view table);
+absl::StatusOr<std::string> EncodeDropTable(std::string_view database, std::string_view table);
 absl::StatusOr<DropTableRecord> DecodeDropTable(std::string_view payload);
 
-absl::StatusOr<std::string> EncodeRows(std::string_view database,
-                                       std::string_view table, bool upsert,
-                                       std::span<const RowInput> rows);
-absl::StatusOr<WriteRowsRecord> DecodeRows(std::string_view payload,
-                                           bool expect_upsert);
+absl::StatusOr<std::string> EncodeRows(std::string_view database, std::string_view table, bool upsert, std::span<const RowInput> rows);
+absl::StatusOr<WriteRowsRecord> DecodeRows(std::string_view payload, bool expect_upsert);
 
-absl::StatusOr<std::string> EncodeDelete(
-    std::string_view database, std::string_view table,
-    std::span<const std::string> primary_keys);
+absl::StatusOr<std::string> EncodeDelete(std::string_view database, std::string_view table, std::span<const std::string> primary_keys);
 absl::StatusOr<DeleteRecord> DecodeDelete(std::string_view payload);
 
-}  // namespace hector
+} // namespace hector
