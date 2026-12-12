@@ -1,0 +1,4 @@
+add_executable(hector_distance_tests distance_kernel_test.cpp metric_test.cpp)
+target_link_libraries(hector_distance_tests PRIVATE hector_distance hector_common GTest::gtest_main)
+hector_target_defaults(hector_distance_tests)
+gtest_discover_tests(hector_distance_tests)

@@ -3,7 +3,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -14,38 +13,12 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
-#include "hector/common/byte_io.h"
-#include "hector/common/types.h"
-#include "hector/storage/snapshot.h"
-#include "hector/storage/wal.h"
+
+import hector.common;
+import hector.storage;
 
 namespace hector {
 namespace test_support {
-
-// 跨对象的调用顺序记录（FakeWal 与 FakeSnapshotStore 共用），线程安全。
-// 事件形如 "Latest"、"Replay(0)"、"Append(5)"、"SyncUpTo(3)"。
-class CallLog {
- public:
-  void Record(std::string event) {
-    std::lock_guard<std::mutex> lock(mu_);
-    events_.push_back(std::move(event));
-  }
-  std::vector<std::string> events() const {
-    std::lock_guard<std::mutex> lock(mu_);
-    return events_;
-  }
-
- private:
-  mutable std::mutex mu_;
-  std::vector<std::string> events_;
-};
-
-// 一次成功的 Append：参数与分配到的 LSN。
-struct AppendCall {
-  uint16_t type;
-  std::string payload;
-  Lsn lsn;
-};
 
 // 内存 Wal：记录 Append 与 SyncUpTo 的调用次数、参数与先后顺序，可以一次性
 // 注入失败，可以在 Append 与 SyncUpTo 内部执行测试提供的钩子；Replay 回放
@@ -53,9 +26,6 @@ struct AppendCall {
 // 的情况下执行。
 class FakeWal final : public Wal {
  public:
-  explicit FakeWal(std::shared_ptr<CallLog> log = std::make_shared<CallLog>())
-      : log_(std::move(log)) {}
-
   // 预置记录；必须在任何 Append 之前调用，LSN 必须从 1 起逐条加 1。
   void Preload(std::vector<WalRecord> records) {
     std::lock_guard<std::mutex> lock(mu_);
@@ -94,7 +64,7 @@ class FakeWal final : public Wal {
       hook(type);
     }
     std::lock_guard<std::mutex> lock(mu_);
-    log_->Record(absl::StrCat("Append(", type, ")"));
+    events_.push_back(absl::StrCat("Append(", type, ")"));
     if (append_error_.has_value()) {
       absl::Status error = *std::move(append_error_);
       append_error_.reset();
@@ -103,8 +73,6 @@ class FakeWal final : public Wal {
     const Lsn lsn = ++last_lsn_;
     records_.push_back(
         WalRecord{.lsn = lsn, .type = type, .payload = std::string(payload)});
-    appends_.push_back(
-        AppendCall{.type = type, .payload = std::string(payload), .lsn = lsn});
     return lsn;
   }
 
@@ -119,7 +87,7 @@ class FakeWal final : public Wal {
       hook(lsn);
     }
     std::lock_guard<std::mutex> lock(mu_);
-    log_->Record(absl::StrCat("SyncUpTo(", lsn, ")"));
+    events_.push_back(absl::StrCat("SyncUpTo(", lsn, ")"));
     synced_lsns_.push_back(lsn);
     if (sync_error_.has_value()) {
       absl::Status error = *std::move(sync_error_);
@@ -133,7 +101,7 @@ class FakeWal final : public Wal {
     std::vector<WalRecord> records;
     {
       std::lock_guard<std::mutex> lock(mu_);
-      log_->Record(absl::StrCat("Replay(", after, ")"));
+      events_.push_back(absl::StrCat("Replay(", after, ")"));
       records = records_;
     }
     for (const WalRecord& record : records) {
@@ -148,9 +116,6 @@ class FakeWal final : public Wal {
   }
 
   absl::Status Rotate() override { return absl::OkStatus(); }
-  absl::Status TruncateBefore(Lsn /*lsn*/) override {
-    return absl::UnimplementedError("FakeWal::TruncateBefore");
-  }
   Lsn last_lsn() const override {
     std::lock_guard<std::mutex> lock(mu_);
     return last_lsn_;
@@ -165,64 +130,33 @@ class FakeWal final : public Wal {
     std::lock_guard<std::mutex> lock(mu_);
     return sync_calls_;
   }
-  // 成功的 Append，按调用顺序。
-  std::vector<AppendCall> appends() const {
+  // 预置记录和成功追加的记录，按 LSN 排序。
+  std::vector<WalRecord> records() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return appends_;
+    return records_;
   }
   // 每次 SyncUpTo 的参数，按调用顺序。
   std::vector<Lsn> synced_lsns() const {
     std::lock_guard<std::mutex> lock(mu_);
     return synced_lsns_;
   }
-  // 预置记录加成功 Append 的记录，可以 Preload 到另一个 FakeWal 模拟重启。
-  std::vector<WalRecord> records() const {
+  std::vector<std::string> events() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return records_;
+    return events_;
   }
-  const std::shared_ptr<CallLog>& log() const { return log_; }
 
  private:
-  std::shared_ptr<CallLog> log_;
-
+  std::vector<std::string> events_;
   mutable std::mutex mu_;
   std::vector<WalRecord> records_;
   Lsn last_lsn_ = 0;
   int append_calls_ = 0;
   int sync_calls_ = 0;
-  std::vector<AppendCall> appends_;
   std::vector<Lsn> synced_lsns_;
   std::optional<absl::Status> append_error_;
   std::optional<absl::Status> sync_error_;
   std::function<void(uint16_t)> on_append_;
   std::function<void(Lsn)> on_sync_;
-};
-
-// 没有快照的 SnapshotStore：Latest 记录 "Latest" 并返回 nullopt。
-class FakeSnapshotStore final : public SnapshotStore {
- public:
-  explicit FakeSnapshotStore(std::shared_ptr<CallLog> log)
-      : log_(std::move(log)) {}
-
-  absl::Status Write(
-      Lsn /*lsn*/,
-      const std::function<absl::Status(ByteWriter&)>& /*body*/) override {
-    log_->Record("Write");
-    return absl::UnimplementedError("FakeSnapshotStore::Write");
-  }
-  absl::StatusOr<std::optional<Lsn>> Latest() const override {
-    log_->Record("Latest");
-    return std::optional<Lsn>();
-  }
-  absl::Status Read(
-      Lsn /*lsn*/,
-      const std::function<absl::Status(ByteReader&)>& /*body*/) override {
-    log_->Record("Read");
-    return absl::UnimplementedError("FakeSnapshotStore::Read");
-  }
-
- private:
-  std::shared_ptr<CallLog> log_;
 };
 
 }  // namespace test_support

@@ -4,7 +4,7 @@
 
 ### 环境准备
 
-本项目在 Apple Silicon 的 macOS 上开发，需要 CMake 3.28 及以上版本、Ninja 与 Apple clang（C++20）。gRPC、protobuf、abseil 使用 Homebrew 安装的版本；clang-format 与 clang-tidy 是必需工具，缺任何一个时配置会直接失败并提示安装命令。
+本项目在 Apple Silicon 的 macOS 上开发，需要 CMake 3.28 及以上版本、Ninja 与 Homebrew LLVM（C++20，Clang 与 clang-scan-deps 需同版）。gRPC、protobuf、abseil 使用 Homebrew 安装的版本；clang-format 与 clang-tidy 是必需工具，缺任何一个时配置会直接失败并提示安装命令。
 
 ```bash
 brew install cmake ninja grpc clang-format llvm
@@ -26,7 +26,26 @@ cmake --build --preset debug
 ctest --preset debug
 ```
 
-构建完成后，`build/debug/` 下会生成 `hectord`、`hector_tests`、`hector_server_tests` 与 `hector_bench`。
+构建完成后，`build/debug/` 下会生成 `hectord`、`hector_tests`、`hector_distance_tests`、`hector_server_tests` 与 `hector_bench`。
+
+### 模块与独立测试
+
+三个预设都使用 `/opt/homebrew/opt/llvm/bin/clang++`。首次从 Apple Clang 切换时用 `cmake --fresh --preset debug` 重新配置，对 release、tsan 执行同样操作。CLion 选择对应预设，重新加载 CMake 项目。
+
+| 模块 | 实现目录 | 直接使用的项目模块 |
+| --- | --- | --- |
+| `hector.common` | `src/common` | 无 |
+| `hector.distance` | `src/distance` | common |
+| `hector.index` | `src/index` | common、distance |
+| `hector.storage` | `src/storage` | common |
+| `hector.core` | `src/core` | common、distance、index、storage |
+
+在包目录的 `.cppm` 中查阅接口，在同目录的 `_impl.cpp` 中修改实现。调用方显式导入所用模块。服务库在普通头文件中包含生成消息和引擎接口。修改 NEON 内核后可独立构建距离测试，无需编译服务和引擎。
+
+```bash
+cmake --build --preset debug --target hector_distance_tests
+ctest --preset debug -R 'DistanceKernelTest|MetricTest' --no-tests=error
+```
 
 ### 质量检查
 
@@ -59,7 +78,7 @@ cmake --preset release && cmake --build --preset release --target hector_bench
 mkdir -p bench/results
 build/release/hector_bench --benchmark_repetitions=5 \
   --benchmark_report_aggregates_only=true \
-  --benchmark_out=bench/results/c1-simd-distance.json --benchmark_out_format=json
+  --benchmark_out=bench/results/local.json --benchmark_out_format=json
 ```
 
 ## 运行 hectord

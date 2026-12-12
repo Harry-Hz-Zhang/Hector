@@ -13,44 +13,32 @@ if(NOT HECTOR_CLANG_TIDY_EXE OR NOT EXISTS "${HECTOR_CLANG_TIDY_EXE}")
   message(FATAL_ERROR "clang-tidy not found: run 'brew install llvm'")
 endif()
 
-# Homebrew 的 clang-tidy 搭配 Apple clang 时需要显式给出 SDK，否则找不到 libc++ 与系统头文件。
-set(HECTOR_CLANG_TIDY_EXTRA_ARGS "")
-if(APPLE)
-  execute_process(
-    COMMAND xcrun --show-sdk-path
-    OUTPUT_VARIABLE HECTOR_MACOS_SDK_PATH
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
-  if(HECTOR_MACOS_SDK_PATH)
-    list(APPEND HECTOR_CLANG_TIDY_EXTRA_ARGS "--extra-arg=-isysroot${HECTOR_MACOS_SDK_PATH}")
-  endif()
-endif()
-
-# 格式检查范围：include/ src/ tests/ bench/ 下的 .h 与 .cc，排除故意写坏的 fixtures。
-file(GLOB_RECURSE HECTOR_FORMAT_SOURCES CONFIGURE_DEPENDS
-  "${PROJECT_SOURCE_DIR}/include/*.h" "${PROJECT_SOURCE_DIR}/include/*.cc"
-  "${PROJECT_SOURCE_DIR}/src/*.h" "${PROJECT_SOURCE_DIR}/src/*.cc"
-  "${PROJECT_SOURCE_DIR}/tests/*.h" "${PROJECT_SOURCE_DIR}/tests/*.cc"
-  "${PROJECT_SOURCE_DIR}/bench/*.h" "${PROJECT_SOURCE_DIR}/bench/*.cc")
+# 静态检查基于模块编译命令，头文件随包含它们的翻译单元检查。
+foreach(dir src tests bench)
+  file(GLOB_RECURSE sources CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/${dir}/*.cppm"
+    "${PROJECT_SOURCE_DIR}/${dir}/*.cpp"
+    "${PROJECT_SOURCE_DIR}/${dir}/*.h")
+  list(APPEND HECTOR_FORMAT_SOURCES ${sources})
+endforeach()
 list(FILTER HECTOR_FORMAT_SOURCES EXCLUDE REGEX "/tests/build/fixtures/")
+set(HECTOR_TIDY_SOURCES ${HECTOR_FORMAT_SOURCES})
+list(FILTER HECTOR_TIDY_SOURCES EXCLUDE REGEX "[.]h$")
 
-# 静态检查范围：src/ 下所有 .cc，基于 compile_commands.json。
-file(GLOB_RECURSE HECTOR_TIDY_SOURCES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/*.cc")
-
-# 在所有目标定义之后调用：定义 hector_format_check 与 hector_tidy_check。
 function(hector_add_quality_targets)
   add_custom_target(hector_format_check
     COMMAND "${HECTOR_CLANG_FORMAT_EXE}" --dry-run --Werror ${HECTOR_FORMAT_SOURCES}
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    COMMENT "clang-format --dry-run --Werror"
     VERBATIM)
 
-  add_custom_target(hector_tidy_check
-    COMMAND "${HECTOR_CLANG_TIDY_EXE}" -p "${PROJECT_BINARY_DIR}" --quiet
-            ${HECTOR_CLANG_TIDY_EXTRA_ARGS} ${HECTOR_TIDY_SOURCES}
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    COMMENT "clang-tidy (compile_commands.json in ${PROJECT_BINARY_DIR})"
-    VERBATIM)
-  # 服务层源文件会包含生成的协议头文件，先生成再检查。
-  add_dependencies(hector_tidy_check hector_proto)
+  # 每个编译单元单独分析，避免跨文件复用模块的 AST。先生成协议头和模块映射。
+  add_custom_target(hector_tidy_check)
+  foreach(source IN LISTS HECTOR_TIDY_SOURCES)
+    file(RELATIVE_PATH relative "${PROJECT_SOURCE_DIR}" "${source}")
+    string(MAKE_C_IDENTIFIER "tidy_${relative}" target)
+    add_custom_target(${target}
+      COMMAND "${HECTOR_CLANG_TIDY_EXE}" -p "${PROJECT_BINARY_DIR}" --quiet "${source}"
+      DEPENDS hector_tests hector_distance_tests hector_server_tests hector_bench hectord
+      VERBATIM)
+    add_dependencies(hector_tidy_check ${target})
+  endforeach()
 endfunction()

@@ -6,12 +6,10 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
-#include "hector/common/types.h"
-#include "hector/core/schema.h"
-#include "hector/core/search.h"
-#include "hector/core/table.h"
-#include "hector/core/value.h"
 #include "hector/v1/hector.pb.h"
+
+import hector.common;
+import hector.core;
 
 namespace hector::server {
 
@@ -20,9 +18,8 @@ namespace hector::server {
 // `schema.columns[0].dense.metric: unspecified`、
 // `rows[3].fields["emb"]: value is empty`。取值范围等其余校验由 core 负责。
 
-// 零值分工：index_type 未指定转为 kFlat，hnsw.seed 缺省转为 42；hnsw.m 与
-// ef_construction 原样传 0，由 Schema::Create 换成默认值；metric 与普通列
-// type 未指定时报错。
+// index_type 未指定转为 kFlat，metric 与普通列 type 未指定时报错。
+// HNSW 参数交给 Schema 解析。只有消息明确指定了 seed 时才覆盖配置的缺省值。
 absl::StatusOr<Schema> SchemaFromProto(const v1::TableSchema& proto);
 // 回显填好默认值的 Schema。
 v1::TableSchema SchemaToProto(const Schema& schema);
@@ -31,7 +28,7 @@ absl::StatusOr<std::vector<RowInput>> RowsFromProto(
     const google::protobuf::RepeatedPtrField<v1::Row>& rows);
 void RowToProto(const RowOutput& row, v1::Row* proto);
 
-// FUSION_METHOD_UNSPECIFIED 转为 kRrf，rrf_k 为 0 时转为 60；
+// 只接受缺省或 RRF，rrf_k 的零值由 Fuse 解释；
 // SPARSE_ALGORITHM_UNSPECIFIED 转为 kAuto。
 absl::StatusOr<SearchRequest> SearchRequestFromProto(
     const v1::SearchRequest& proto);

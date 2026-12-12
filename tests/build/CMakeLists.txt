@@ -1,7 +1,13 @@
 # tests/build：工程级检查（协议冒烟、配置、格式、静态检查）。
 
-target_sources(hector_tests PRIVATE placeholder_test.cc)
-target_sources(hector_server_tests PRIVATE proto_smoke_test.cc)
+# 验证从空目录开始时，距离测试只需 common、distance 和 GoogleTest。
+add_test(NAME ConfigureTest.DistanceBuildGraph
+  COMMAND "${CMAKE_MAKE_PROGRAM}" -C "${PROJECT_BINARY_DIR}" -t commands hector_distance_tests)
+set_tests_properties(ConfigureTest.DistanceBuildGraph PROPERTIES
+  PASS_REGULAR_EXPRESSION "metric_neon_impl[.]cpp"
+  FAIL_REGULAR_EXPRESSION "src/(core|storage|index|server)/|hector[.]proto|hector[.]grpc[.]pb"
+  LABELS configure)
+target_sources(hector_server_tests PRIVATE proto_smoke_test.cpp)
 
 # ---------------------------------------------------------------------------
 # ConfigureTest.*：在临时目录里重新配置本仓库，断言配置阶段的报错。

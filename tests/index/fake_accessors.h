@@ -9,8 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "hector/common/types.h"
-#include "hector/common/vector_accessor.h"
+import hector.common;
 
 namespace hector {
 namespace testing {
@@ -26,13 +25,6 @@ class GetCounter {
   }
   int count(RowId id) const {
     return counts_[id].load(std::memory_order_relaxed);
-  }
-  int total() const {
-    int sum = 0;
-    for (size_t i = 0; i < n_; ++i) {
-      sum += counts_[i].load(std::memory_order_relaxed);
-    }
-    return sum;
   }
   void Reset() const {
     for (size_t i = 0; i < n_; ++i) {
@@ -59,7 +51,6 @@ class FakeDenseAccessor final : public DenseVectorAccessor {
   }
 
   int get_count(RowId id) const { return gets_.count(id); }
-  int total_gets() const { return gets_.total(); }
   void ResetCounts() const { gets_.Reset(); }
 
  private:
@@ -81,7 +72,6 @@ class FakeSparseAccessor final : public SparseVectorAccessor {
   }
 
   int get_count(RowId id) const { return gets_.count(id); }
-  int total_gets() const { return gets_.total(); }
 
  private:
   std::vector<SparseVector> rows_;

@@ -1,5 +1,5 @@
-add_executable(hector_bench flat_index_bench.cc distance_kernel_bench.cc)
-target_link_libraries(hector_bench PRIVATE hector_core benchmark::benchmark_main)
+add_executable(hector_bench flat_index_bench.cpp distance_kernel_bench.cpp)
+target_link_libraries(hector_bench PRIVATE hector_index hector_distance hector_common benchmark::benchmark_main)
 hector_target_defaults(hector_bench)
 
 set(bench_smoke "${CMAKE_CURRENT_SOURCE_DIR}/bench_smoke.cmake")

@@ -6,8 +6,9 @@ Checks: >
   modernize-use-override,
   modernize-use-nullptr,
   readability-braces-around-statements,
-  -bugprone-easily-swappable-parameters
+  -bugprone-easily-swappable-parameters,
+  -performance-enum-size
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*/(include/hector|src)/.*'
+HeaderFilterRegex: '.*/(src|tests|bench)/.*'
 FormatStyle: file
 ...

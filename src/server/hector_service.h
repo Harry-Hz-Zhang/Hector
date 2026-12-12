@@ -9,9 +9,10 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "hector/core/engine.h"
 #include "hector/v1/hector.grpc.pb.h"
 #include "hector/v1/hector.pb.h"
+
+import hector.core;
 
 namespace hector::server {
 

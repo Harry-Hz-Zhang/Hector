@@ -1,10 +1,11 @@
-# hector_index：Flat 稠密与稀疏索引、距离函数、索引工厂。只依赖 hector_common。
-add_library(hector_index STATIC
-  flat_index.cc
-  flat_sparse_index.cc
-  index_factory.cc
-  metric.cc
-  metric_autovec.cc
-  metric_neon.cc)
-target_link_libraries(hector_index PUBLIC hector_common)
+add_library(hector_index STATIC)
+target_sources(hector_index
+    PUBLIC FILE_SET CXX_MODULES FILES
+        index.cppm
+        api.cppm
+    PRIVATE
+        flat_index_impl.cpp
+        flat_sparse_index_impl.cpp
+        index_factory_impl.cpp)
+target_link_libraries(hector_index PUBLIC hector_common hector_distance)
 hector_target_defaults(hector_index)

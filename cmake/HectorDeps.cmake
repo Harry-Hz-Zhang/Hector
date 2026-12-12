@@ -52,3 +52,8 @@ FetchContent_Declare(spdlog
   SYSTEM)
 
 FetchContent_MakeAvailable(googletest benchmark spdlog)
+
+# spdlog 1.15.3 内置 fmt 直接使用 malloc/free，LLVM 23 的 libc++ 不再间接声明它们。
+target_compile_options(spdlog PRIVATE -include cstdlib)
+# Benchmark 1.9.4 在 -pedantic-errors 下用 __COUNTER__ 检查编译器能力。
+target_compile_options(benchmark PRIVATE -Wno-c2y-extensions)

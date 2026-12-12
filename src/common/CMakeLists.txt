@@ -1,10 +1,15 @@
-# hector_common：只依赖 abseil 的 status / statusor，不链接 spdlog、protobuf、gRPC。
-add_library(hector_common STATIC
-  bitmap.cc
-  byte_io.cc
-  concurrent_bitmap.cc
-  row_filter.cc
-  types.cc)
-target_include_directories(hector_common PUBLIC "${PROJECT_SOURCE_DIR}/include")
+add_library(hector_common STATIC)
+target_sources(hector_common
+    PUBLIC FILE_SET CXX_MODULES FILES
+        common.cppm
+        bitmap.cppm
+        byte_stream.cppm
+        types.cppm
+    PRIVATE
+        bitmap_impl.cpp
+        byte_stream_impl.cpp
+        concurrent_bitmap_impl.cpp
+        row_filter_impl.cpp
+        types_impl.cpp)
 target_link_libraries(hector_common PUBLIC absl::status absl::statusor)
 hector_target_defaults(hector_common)

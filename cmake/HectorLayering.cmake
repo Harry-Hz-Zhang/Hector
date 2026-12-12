@@ -3,15 +3,16 @@
 # 发现违反方向的链接时报 FATAL_ERROR：layering violation: <目标> -> <目标>。
 
 set(_hector_layer_allowed_hector_common "")
-set(_hector_layer_allowed_hector_index hector_common)
+set(_hector_layer_allowed_hector_distance hector_common)
+set(_hector_layer_allowed_hector_index hector_common hector_distance)
 set(_hector_layer_allowed_hector_storage hector_common)
-set(_hector_layer_allowed_hector_core hector_common hector_index hector_storage)
+set(_hector_layer_allowed_hector_core hector_common hector_distance hector_index hector_storage)
 set(_hector_layer_allowed_hector_proto "")
-set(_hector_layer_allowed_hector_server hector_core hector_proto)
+set(_hector_layer_allowed_hector_server hector_common hector_core hector_proto)
 set(_hector_layer_allowed_hectord hector_server)
 
 set(HECTOR_LAYERED_TARGETS
-  hector_common hector_index hector_storage hector_core hector_proto hector_server hectord)
+  hector_common hector_distance hector_index hector_storage hector_core hector_proto hector_server hectord)
 
 function(hector_check_layering)
   foreach(_target IN LISTS HECTOR_LAYERED_TARGETS)

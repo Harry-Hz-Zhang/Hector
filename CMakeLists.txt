@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 3.28...3.31)
 project(Hector VERSION 0.0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -27,7 +27,7 @@ function(hector_target_defaults target)
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF)
-  target_compile_options(${target} PRIVATE -mcpu=native)
+  target_compile_options(${target} PRIVATE -mcpu=native -ffp-contract=on)
   if(NOT _arg_GENERATED)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
