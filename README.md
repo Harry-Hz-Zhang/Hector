@@ -98,7 +98,17 @@ sample=$(mktemp -d datasets/synth.XXXXXX)
 cat "$sample/results.csv"
 ```
 
-默认使用平方欧氏距离、NEON、M=16、建图宽度 200 和 top 10。检索先预热一遍，再计时三遍，分别取 P50、P99 和吞吐的中位数。数据准备命令如下。
+默认使用平方欧氏距离、NEON、M=16、建图宽度 200 和 top 10。检索先预热一遍，再计时三遍，分别取 P50、P99 和吞吐的中位数。
+
+用同一份样本比较 1、2、4、8 线程的表现。每档重新建图，再用相同线程数分摊所有查询。搜索宽度默认 64。单独的 CSV 记录每档的建图秒数、召回率和三遍吞吐中位数。并行插入顺序可能改变图结构，对比吞吐时也要核对召回率。
+
+```bash
+"$bin" parallel --dataset synth --base "$sample/base.fvecs" --query "$sample/query.fvecs" \
+    --gt "$sample/gt.ivecs" --csv "$sample/parallel.csv" --ef_search 64
+cat "$sample/parallel.csv"
+```
+
+数据准备命令如下。
 
 ```bash
 bash bench/scripts/fetch_sift1m.sh

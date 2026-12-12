@@ -1,6 +1,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include <algorithm>
+#include <barrier>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <pthread.h>
 #include <random>
 #include <span>
@@ -244,21 +246,26 @@ struct Sample {
     double qps;
 };
 
-Sample Measure(const VectorIndex &index, const Data &data, const Neighbors &gt, SearchParams params, uint32_t repeat) {
-    const size_t n = data.query.size();
-    const auto search = [&](RowId i) { return index.Search(data.query.Get(i), data.k, params, data.all); };
-
+template <class Search> size_t Warmup(const Search &search, const Neighbors &gt, uint32_t k, RowId first, uint32_t step) {
     // 预热时统计召回，计时区间只跑检索。
     size_t matches = 0;
     std::vector<int32_t> ids;
-    ids.reserve(data.k);
-    for (RowId i = 0; i < n; ++i) {
+    ids.reserve(k);
+    for (RowId i = first; i < gt.size(); i += step) {
         ids.clear();
         for (const Hit &hit : search(i)) {
             ids.push_back(static_cast<int32_t>(hit.row_id));
         }
-        matches += Matches(ids, gt[i], data.k);
+        matches += Matches(ids, gt[i], k);
     }
+    return matches;
+}
+
+Sample Measure(const VectorIndex &index, const Data &data, const Neighbors &gt, SearchParams params, uint32_t repeat) {
+    const size_t n = data.query.size();
+    const auto search = [&](RowId i) { return index.Search(data.query.Get(i), data.k, params, data.all); };
+
+    const size_t matches = Warmup(search, gt, data.k, 0, 1);
 
     std::vector<double> times(n);
     std::vector<double> p50(repeat), p99(repeat), qps(repeat);
@@ -278,7 +285,47 @@ Sample Measure(const VectorIndex &index, const Data &data, const Neighbors &gt, 
     return {static_cast<double>(matches) / static_cast<double>(n * data.k), Median(p50), Median(p99), Median(qps)};
 }
 
-void Run(const Args &args) {
+struct Throughput {
+    double recall;
+    double qps;
+};
+
+Throughput MeasureParallel(const HnswIndex &graph, const Data &data, const Neighbors &gt, SearchParams params, uint32_t threads, uint32_t repeat) {
+    // 每个工作线程先在自己的查询分片上预热，计时不包括线程启动和召回计算。
+    std::vector<size_t> matches(threads);
+    std::vector<double> qps(repeat);
+    std::barrier gate(threads + 1);
+    std::vector<std::thread> workers;
+    workers.reserve(threads);
+    for (uint32_t t = 0; t < threads; ++t) {
+        workers.emplace_back([&, t] {
+            const auto search = [&](RowId i) { return graph.Search(data.query.Get(i), data.k, params, data.all); };
+            matches[t] = Warmup(search, gt, data.k, t, threads);
+            gate.arrive_and_wait();
+            for (uint32_t r = 0; r < repeat; ++r) {
+                gate.arrive_and_wait();
+                for (RowId i = t; i < data.query.size(); i += threads) {
+                    search(i);
+                }
+                gate.arrive_and_wait();
+            }
+        });
+    }
+    gate.arrive_and_wait();
+    for (double &rate : qps) {
+        const auto start = Clock::now();
+        gate.arrive_and_wait();
+        gate.arrive_and_wait();
+        rate = data.query.size() / std::chrono::duration<double>(Clock::now() - start).count();
+    }
+    for (auto &worker : workers) {
+        worker.join();
+    }
+    const auto total = std::accumulate(matches.begin(), matches.end(), size_t{0});
+    return {static_cast<double>(total) / (static_cast<double>(data.query.size()) * data.k), Median(qps)};
+}
+
+void Run(const Args &args, bool parallel) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     const Data data(args, 10);
     const auto gt = Answers(args.Get("gt"), data.query.size(), data.k);
@@ -296,8 +343,12 @@ void Run(const Args &args) {
     const auto n = data.base.size();
     const auto dim = data.base.dim();
     const auto path = args.Get("csv");
-    const std::string header = "dataset,n,dim,metric,kernel,m,ef_construction,ef_search,recall_at_" + std::to_string(data.k) +
-                               ",p50_us,p99_us,qps,build_s,inserts_per_s,graph_bytes,raw_bytes,max_rss_bytes,level0_reachable";
+    std::string header = "dataset,n,dim,metric,kernel,m,ef_construction,";
+    if (parallel) {
+        header += "threads,";
+    }
+    header += "ef_search,recall_at_" + std::to_string(data.k);
+    header += parallel ? ",qps,build_s" : ",p50_us,p99_us,qps,build_s,inserts_per_s,graph_bytes,raw_bytes,max_rss_bytes,level0_reachable";
     std::ofstream csv(path, std::ios::app | std::ios::ate);
     if (!csv) {
         throw std::runtime_error("unable to open " + path);
@@ -308,15 +359,37 @@ void Run(const Args &args) {
         std::ifstream prior(path);
         std::string previous_header;
         if (!std::getline(prior, previous_header) || previous_header != header) {
-            throw std::invalid_argument("incompatible CSV header in " + path + ", expected recall_at_" + std::to_string(data.k));
+            throw std::invalid_argument("incompatible CSV header in " + path + ", expected " + header);
         }
     }
     csv << std::setprecision(12);
+    const auto write_config = [&] {
+        csv << dataset << ',' << n << ',' << dim << ',' << data.metric_name << ',' << kernel_name << ',' << config.m << ',' << config.ef_construction
+            << ',';
+    };
+    if (parallel) {
+        const SearchParams params{args.Count("ef_search", 64)};
+        std::vector<RowId> ids(n);
+        std::iota(ids.begin(), ids.end(), RowId{0});
+        for (uint32_t threads : {1U, 2U, 4U, 8U}) {
+            HnswIndex graph(dim, data.metric, config, &data.base, kernel);
+            const auto start = Clock::now();
+            graph.Build(ids, threads);
+            const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+            const auto sample = MeasureParallel(graph, data, gt, params, threads, repeat);
+            write_config();
+            csv << threads << ',' << params.ef_search << ',' << sample.recall << ',' << sample.qps << ',' << seconds << '\n';
+            if (!csv.flush()) {
+                throw std::runtime_error("failed to write results");
+            }
+        }
+        return;
+    }
     const auto report = [&](const std::string &width, const Sample &sample, double seconds, size_t graph_bytes, size_t reachable) {
         struct rusage usage{};
         getrusage(RUSAGE_SELF, &usage);
-        csv << dataset << ',' << n << ',' << dim << ',' << data.metric_name << ',' << kernel_name << ',' << config.m << ',' << config.ef_construction
-            << ',' << width << ',' << sample.recall << ',' << sample.p50_us << ',' << sample.p99_us << ',' << sample.qps << ',' << seconds << ','
+        write_config();
+        csv << width << ',' << sample.recall << ',' << sample.p50_us << ',' << sample.p99_us << ',' << sample.qps << ',' << seconds << ','
             << n / seconds << ',' << graph_bytes << ',' << sizeof(float) * dim * n << ',' << usage.ru_maxrss << ',' << reachable << '\n';
         if (!csv.flush()) {
             throw std::runtime_error("failed to write results");
@@ -349,12 +422,12 @@ int main(int argc, char **argv) {
             Synth(args);
         } else if (command == "gt") {
             GroundTruth(args);
-        } else if (command == "run") {
-            Run(args);
+        } else if (command == "run" || command == "parallel") {
+            Run(args, command == "parallel");
         } else if (command == "check") {
             Check(args);
         } else {
-            throw std::invalid_argument("expected synth, gt, run or check");
+            throw std::invalid_argument("expected synth, gt, run, parallel or check");
         }
     } catch (const std::exception &e) {
         std::cerr << "hector_eval: " << e.what() << '\n';

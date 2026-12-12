@@ -7,8 +7,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <future>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <span>
 #include <thread>
@@ -357,6 +359,116 @@ TEST(HnswIndexTest, VisitedEpochWrapsAcrossGraphs) {
         ASSERT_EQ(hits.size(), 1U) << i;
         ASSERT_EQ(hits[0].row_id, 1U) << i;
     }
+}
+
+// 建图线程第一次取向量时暂停，让读者在图尚未连通时发起查询。
+class BuildProbe final : public DenseVectorAccessor {
+  public:
+    uint32_t dim() const override { return 1; }
+    RowId size() const override { return rows_.size(); }
+    std::span<const float> Get(RowId id) const override {
+        if (!paused_.exchange(true)) {
+            entered.set_value();
+            resume.get_future().wait();
+        }
+        return {&rows_[id], 1};
+    }
+    mutable std::promise<void> entered;
+    mutable std::promise<void> resume;
+
+  private:
+    mutable std::atomic<bool> paused_{false};
+    const std::array<float, 4> rows_{0, 1, 2, 3};
+};
+
+TEST(HnswIndexTest, ConcurrentBatchPublishesWholeGraph) {
+    BuildProbe data;
+    HnswIndex graph(1, MetricType::kL2, kConfig, &data);
+    auto build = std::async(std::launch::async, [&] { graph.Build(std::array<RowId, 4>{0, 1, 2, 3}, 2); });
+    const auto state = data.entered.get_future().wait_for(std::chrono::seconds(5));
+    if (state != std::future_status::ready) {
+        data.resume.set_value();
+        FAIL() << "builder did not reach accessor";
+    }
+    std::promise<void> started;
+    auto read = std::async(std::launch::async, [&] {
+        started.set_value();
+        return graph.Search(std::array{0.F}, 4, {}, RowFilter::AllowAll(4));
+    });
+    started.get_future().wait();
+    EXPECT_EQ(read.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+    data.resume.set_value();
+    build.get();
+    EXPECT_EQ(read.get().size(), 4U);
+}
+
+TEST(HnswIndexTest, BatchPreservesRowIds) {
+    FakeDenseAccessor data(1, {{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}});
+    HnswIndex graph(1, MetricType::kL2, kConfig, &data);
+    graph.Build({}, 4);
+    EXPECT_EQ(graph.Size(), 0U);
+    graph.Build(std::array<RowId, 3>{7, 1, 3}, 8);
+    graph.Add(8);
+    EXPECT_EQ(graph.Size(), 4U);
+    ConcurrentBitmap tombstones(9);
+    tombstones.Set(3);
+    const auto hits = graph.Search(data.Get(0), 9, {}, RowFilter(8, &tombstones, nullptr));
+    ASSERT_EQ(hits.size(), 2U);
+    EXPECT_EQ(hits[0].row_id, 1U);
+    EXPECT_EQ(hits[1].row_id, 7U);
+    HnswIndex single(1, MetricType::kL2, kConfig, &data);
+    single.Build(std::array<RowId, 1>{6}, 8);
+    EXPECT_EQ(single.Stats().level0_reachable, 1U);
+}
+
+TEST(HnswIndexTest, SingleWorkerMatchesOnlineOrder) {
+    FakeDenseAccessor data(kDim, Clustered(360));
+    HnswIndex graph(kDim, MetricType::kL2, kConfig, &data);
+    HnswIndex online(kDim, MetricType::kL2, kConfig, &data);
+    std::vector<RowId> ids;
+    for (RowId i = 0; i < 320; ++i) {
+        ids.push_back(319 - i);
+        online.Add(ids.back());
+    }
+    graph.Build(ids, 1);
+    EXPECT_EQ(graph.Stats().mean_degree, online.Stats().mean_degree);
+    for (RowId i = 320; i < data.size(); ++i) {
+        const auto filter = RowFilter::AllowAll(320);
+        const auto actual = graph.Search(data.Get(i), 10, {10}, filter);
+        const auto expected = online.Search(data.Get(i), 10, {10}, filter);
+        ASSERT_EQ(actual.size(), expected.size());
+        for (size_t r = 0; r < expected.size(); ++r) {
+            EXPECT_EQ(actual[r].row_id, expected[r].row_id);
+        }
+    }
+}
+
+TEST(HnswIndexTest, ConcurrentBatchRecallAndDegree) {
+    constexpr RowId n = 1800;
+    FakeDenseAccessor data(kDim, Clustered(n + 100));
+    HnswIndex graph(kDim, MetricType::kL2, kConfig, &data);
+    FlatIndex flat(kDim, MetricType::kL2, &data);
+    std::vector<RowId> ids(n);
+    std::iota(ids.begin(), ids.end(), 0U);
+    graph.Build(ids, 4);
+    AddRows(flat, n);
+    auto stats = graph.Stats();
+    ASSERT_EQ(stats.nodes, n);
+    EXPECT_GE(stats.level0_reachable, n * 99 / 100);
+    for (size_t level = 0; level < stats.max_degree.size(); ++level) {
+        EXPECT_LE(stats.max_degree[level], level == 0 ? 32U : 16U);
+    }
+    size_t matched = 0;
+    for (RowId i = n; i < data.size(); ++i) {
+        const auto filter = RowFilter::AllowAll(n);
+        const auto hits = graph.Search(data.Get(i), 10, {64}, filter);
+        const auto truth = flat.Search(data.Get(i), 10, {}, filter);
+        ASSERT_EQ(hits.size(), 10U);
+        for (const auto &hit : hits) {
+            matched += std::any_of(truth.begin(), truth.end(), [&](const Hit &row) { return row.row_id == hit.row_id; });
+        }
+    }
+    EXPECT_GE(matched, 950U);
 }
 
 } // namespace

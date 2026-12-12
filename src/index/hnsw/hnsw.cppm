@@ -25,6 +25,8 @@ class HnswIndex final : public VectorIndex {
   public:
     HnswIndex(uint32_t dim, MetricType metric, const HnswConfig &config, const DenseVectorAccessor *accessor,
               DistanceKernel kernel = DistanceKernel::kNeon);
+    // 仅对空图调用。行号互异且已写入列，threads 为正数。
+    void Build(std::span<const RowId> ids, uint32_t threads);
     void Add(RowId id) override;
     std::vector<Hit> Search(std::span<const float> query, uint32_t top_k, const SearchParams &params, const RowFilter &filter) const override;
     size_t Size() const override;
@@ -40,13 +42,18 @@ class HnswIndex final : public VectorIndex {
         uint16_t epoch = 0;
     };
 
+    struct BuildLocks;
+    void Allocate(size_t rows);
+    void Prepare(RowId id);
+    void Connect(RowId id, VisitedList &visited, BuildLocks *locks);
+    std::span<const RowId> ReadNeighbors(RowId id, int layer, BuildLocks *locks, std::vector<RowId> &snapshot) const;
     int SampleLevel(RowId id) const;
     uint32_t Limit(int layer) const;
     std::span<RowId> Slots(RowId id, int layer);
     std::span<const RowId> Neighbors(RowId id, int layer) const;
     Hit Score(std::span<const float> query, RowId id) const;
     std::vector<Hit> SearchLayer(std::span<const float> query, std::span<const Hit> entries, int layer, uint32_t ef, const RowFilter &filter,
-                                 VisitedList &visited) const;
+                                 VisitedList &visited, BuildLocks *locks = nullptr) const;
     std::vector<RowId> Select(std::span<const Hit> sorted, uint32_t limit) const;
     void LinkBack(RowId from, RowId to, int layer);
 

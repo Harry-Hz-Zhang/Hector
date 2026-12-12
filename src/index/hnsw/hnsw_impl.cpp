@@ -1,5 +1,6 @@
 module;
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -7,6 +8,7 @@ module;
 #include <queue>
 #include <shared_mutex>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -61,12 +63,29 @@ std::span<const RowId> HnswIndex::Neighbors(RowId id, int layer) const {
     return slots.subspan(1, slots[0]);
 }
 
+// 仅离线建图使用。按行号分组，同一时刻只锁住一组，锁外做搜索。
+struct HnswIndex::BuildLocks {
+    std::mutex entry;
+    std::vector<std::mutex> stripes = std::vector<std::mutex>(1024);
+    std::mutex &For(RowId id) { return stripes[id % stripes.size()]; }
+};
+
+std::span<const RowId> HnswIndex::ReadNeighbors(RowId id, int layer, BuildLocks *locks, std::vector<RowId> &snapshot) const {
+    if (!locks) {
+        return Neighbors(id, layer);
+    }
+    std::lock_guard guard(locks->For(id));
+    const auto links = Neighbors(id, layer);
+    snapshot.assign(links.begin(), links.end());
+    return snapshot;
+}
+
 Hit HnswIndex::Score(std::span<const float> query, RowId id) const {
     return {id, SanitizeDistance(distance_(query.data(), accessor_->Get(id).data(), dim_))};
 }
 
 std::vector<Hit> HnswIndex::SearchLayer(std::span<const float> query, std::span<const Hit> entries, int layer, uint32_t ef, const RowFilter &filter,
-                                        VisitedList &visited) const {
+                                        VisitedList &visited, BuildLocks *locks) const {
     visited.Begin(level_.size());
     auto farther = [](const Hit &a, const Hit &b) { return HitLess(b, a); };
     std::priority_queue<Hit, std::vector<Hit>, decltype(farther)> candidates;
@@ -84,10 +103,11 @@ std::vector<Hit> HnswIndex::SearchLayer(std::span<const float> query, std::span<
         visited.Mark(entry.row_id);
         offer(entry);
     }
+    std::vector<RowId> snapshot;
     while (!candidates.empty() && best.Admits(candidates.top().distance)) {
         const RowId current = candidates.top().row_id;
         candidates.pop();
-        for (RowId neighbor : Neighbors(current, layer)) {
+        for (RowId neighbor : ReadNeighbors(current, layer, locks, snapshot)) {
             if (visited.Mark(neighbor)) {
                 offer(Score(query, neighbor));
             }
@@ -132,37 +152,109 @@ void HnswIndex::LinkBack(RowId from, RowId to, int layer) {
     std::copy(kept.begin(), kept.end(), slots.begin() + 1);
 }
 
-void HnswIndex::Add(RowId id) {
-    std::unique_lock lock(mu_);
+void HnswIndex::Allocate(size_t rows) {
+    level_.resize(rows, -1);
+    links0_.resize(rows * (1 + Limit(0)));
+    upper_.resize(rows);
+}
+
+void HnswIndex::Prepare(RowId id) {
     const int height = SampleLevel(id);
-    if (level_.size() <= id) {
-        const size_t rows = static_cast<size_t>(id) + 1;
-        level_.resize(rows, -1);
-        links0_.resize(rows * (1 + Limit(0)));
-        upper_.resize(rows);
-    }
     level_[id] = static_cast<int8_t>(height);
     upper_[id].resize(static_cast<size_t>(height) * (1 + Limit(1)));
     ++count_;
-    if (max_level_ >= 0) {
+}
+
+void HnswIndex::Add(RowId id) {
+    std::unique_lock lock(mu_);
+    if (level_.size() <= id) {
+        Allocate(static_cast<size_t>(id) + 1);
+    }
+    Prepare(id);
+    Connect(id, insert_visited_, nullptr);
+}
+
+void HnswIndex::Build(std::span<const RowId> ids, uint32_t threads) {
+    std::unique_lock lock(mu_);
+    if (ids.empty()) {
+        return;
+    }
+    Allocate(static_cast<size_t>(*std::max_element(ids.begin(), ids.end())) + 1);
+    for (RowId id : ids) {
+        Prepare(id);
+    }
+    entry_ = ids.front();
+    max_level_ = level_[entry_];
+    if (threads == 1 || ids.size() == 1) {
+        for (RowId id : ids.subspan(1)) {
+            Connect(id, insert_visited_, nullptr);
+        }
+        return;
+    }
+    BuildLocks locks;
+    std::atomic<size_t> next{1};
+    std::vector<std::thread> workers;
+    const auto worker_count = std::min<size_t>(threads, ids.size() - 1);
+    workers.reserve(worker_count);
+    for (size_t t = 0; t < worker_count; ++t) {
+        workers.emplace_back([&] {
+            VisitedList visited;
+            for (;;) {
+                const auto i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= ids.size()) {
+                    break;
+                }
+                Connect(ids[i], visited, &locks);
+            }
+        });
+    }
+    for (auto &worker : workers) {
+        worker.join();
+    }
+}
+
+void HnswIndex::Connect(RowId id, VisitedList &visited, BuildLocks *locks) {
+    const int height = level_[id];
+    RowId entry;
+    int highest;
+    {
+        auto guard = locks ? std::unique_lock(locks->entry) : std::unique_lock<std::mutex>();
+        entry = entry_;
+        highest = max_level_;
+    }
+    if (highest >= 0) {
         const auto query = accessor_->Get(id);
         const auto all = RowFilter::AllowAll(accessor_->size());
-        std::vector<Hit> entries{Score(query, entry_)};
-        for (int layer = max_level_; layer >= 0; --layer) {
+        std::vector<Hit> entries{Score(query, entry)};
+        const int top = std::min(height, highest);
+        std::vector<std::vector<RowId>> forward;
+        if (locks) {
+            forward.resize(top + 1);
+        }
+        // 先写好所有层，再允许其他线程从任意一条回边发现新行。
+        for (int layer = highest; layer >= 0; --layer) {
             const bool connect = layer <= height;
-            entries = SearchLayer(query, entries, layer, connect ? config_.ef_construction : 1, all, insert_visited_);
+            entries = SearchLayer(query, entries, layer, connect ? config_.ef_construction : 1, all, visited, locks);
             if (connect) {
-                // 下探时保留整个候选集，选边只影响当前层。
-                const auto selected = Select(entries, config_.m);
+                auto selected = Select(entries, config_.m);
                 auto slots = Slots(id, layer);
                 slots[0] = static_cast<uint32_t>(selected.size());
                 std::copy(selected.begin(), selected.end(), slots.begin() + 1);
-                for (RowId neighbor : selected) {
-                    LinkBack(neighbor, id, layer);
+                if (locks) {
+                    forward[layer] = std::move(selected);
                 }
             }
         }
+        // 首条回边发布后其他线程就能向本行连边。只回写原始选择，避免重复。
+        for (int layer = top; layer >= 0; --layer) {
+            const auto neighbors = locks ? std::span<const RowId>(forward[layer]) : Neighbors(id, layer);
+            for (RowId neighbor : neighbors) {
+                auto guard = locks ? std::unique_lock(locks->For(neighbor)) : std::unique_lock<std::mutex>();
+                LinkBack(neighbor, id, layer);
+            }
+        }
     }
+    auto guard = locks ? std::unique_lock(locks->entry) : std::unique_lock<std::mutex>();
     if (height > max_level_) {
         entry_ = id;
         max_level_ = height;
